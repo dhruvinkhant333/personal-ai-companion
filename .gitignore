@@ -28,3 +28,6 @@ venv/
 # Benchmark raw outputs
 benchmarks/*.json
 benchmarks/raw/
+
+# Local runtime data
+data/
