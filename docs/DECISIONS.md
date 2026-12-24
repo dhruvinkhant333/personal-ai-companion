@@ -1,0 +1,12 @@
+# Architectural Decisions
+
+Locked decisions for Milestone 1 of Personal AI Companion (working title).
+
+| # | Decision | Choice | Rationale |
+|---|----------|--------|-----------|
+| 1 | Architecture | **Approach C: thin hybrid architecture** | Keeps the core minimal and local-first while preserving clean boundaries for optional/future extensions without heavy upfront complexity. |
+| 2 | Inference runtime | **Ollama local-first inference** | Enables straightforward offline-capable local model execution with a simple local API and low setup overhead. |
+| 3 | Request routing | **3-slot router** | Provides a bounded, predictable routing layout across distinct workload/model slots without over-engineering orchestration. |
+| 4 | Memory & search | **SQLite FTS5 first** | Zero-dependency, single-file local persistence with fast built-in full-text search; avoids introducing external vector databases prematurely. |
+| 5 | Python environment | **Python 3.13/3.14 venv planned later** | System Python is currently `3.15.2`; deferring a pinned 3.13/3.14 virtualenv avoids early wheel/ecosystem compatibility issues until implementation dependencies are added. |
+| 6 | Tool safety | **Strict code-enforced tool permissions** | Permission checks are enforced in application code rather than relying on prompt instructions, ensuring hard guardrails for any tool invocation. |
