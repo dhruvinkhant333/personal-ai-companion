@@ -31,6 +31,10 @@ class Config:
     def context_pack(self) -> Path:
         return self.data_dir / "context_pack.md"
 
+    @property
+    def memory_db_path(self) -> Path:
+        return self.data_dir / "memory.db"
+
 
 def load_config(workspace_root: Path | None = None) -> Config:
     """Return a Config anchored to workspace_root (or repository root)."""

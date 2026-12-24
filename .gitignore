@@ -5,7 +5,7 @@
 *.pt
 *.pth
 *.onnx
-models/
+/models/
 
 # Databases
 *.db
