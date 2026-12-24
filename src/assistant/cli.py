@@ -40,9 +40,11 @@ HELP_TEXT = (
     "  /recall <query>         Search saved memories\n"
     "  /forget <id>            Delete a memory by ID (confirms)\n"
     "  /audit                  Show the last 15 audit log entries\n"
+    "  /voice                  Show voice tools and model status\n"
+    "  /speak <text>           Speak text aloud via local TTS\n"
+    "  /talk [en|hi]           Push-to-talk voice chat\n"
     "  /quit, /exit            Exit the CLI"
 )
-
 
 _SIMPLE_CMDS = {"/status": ("system_status", None), "/git": ("git_status", None), "/find": ("find_files", "query"), "/pack": ("build_context_pack", "goal"), "/recall": ("recall_memory", "query")}
 
@@ -84,19 +86,23 @@ def _format_audit(entries: list[dict[str, Any]]) -> str:
         lines.append(f"{e.get('timestamp', '?')} | {e.get('tool', '?')} [{e.get('level', '?')}] | {e.get('decision', '?')}/{e.get('outcome', '?')} | {d}")
     return "\n".join(lines)
 
-def _handle_slash(line: str, registry: PermissionRegistry, memory: MemoryStore | None = None) -> tuple[bool, str]:
+def _handle_slash(
+    line: str,
+    registry: PermissionRegistry,
+    memory: MemoryStore | None = None,
+    cfg: Config | None = None,
+    chat_fn: Callable[[str], str] | None = None,
+) -> tuple[bool, str]:
     parts = line.split(None, 1)
     cmd, arg = parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
     if cmd in {"/quit", "/exit"}: return True, "Bye."
     if cmd == "/help": return False, HELP_TEXT
     if cmd in _SIMPLE_CMDS:
         tool, key = _SIMPLE_CMDS[cmd]
-        if key and not arg: return False, f"Usage: {cmd} <{key}>"
-        return False, _format_tool_result(registry.execute(tool, {key: arg} if key else {}))
+        return (False, f"Usage: {cmd} <{key}>") if key and not arg else (False, _format_tool_result(registry.execute(tool, {key: arg} if key else {})))
     if cmd == "/remember":
         p = arg.split(None, 1)
-        if len(p) < 2: return False, "Usage: /remember <category> <text>"
-        return False, _format_tool_result(registry.execute("save_memory", {"category": p[0], "content": p[1]}))
+        return (False, "Usage: /remember <category> <text>") if len(p) < 2 else (False, _format_tool_result(registry.execute("save_memory", {"category": p[0], "content": p[1]})))
     if cmd == "/memories":
         if memory is None: return False, "Memory store unavailable."
         try: rows = memory.list_memories(category=arg or None)
@@ -107,43 +113,42 @@ def _handle_slash(line: str, registry: PermissionRegistry, memory: MemoryStore |
         except ValueError: return False, "Usage: /forget <id> (integer)"
         return False, _format_tool_result(registry.execute("delete_memory", {"id": mid}))
     if cmd == "/audit": return False, _format_audit(registry.read_audit(limit=15))
+    if cmd in {"/voice", "/speak", "/talk"}:
+        if cfg is None: return False, "Voice commands require config."
+        from assistant.voice.session import speak_text, talk_once, voice_status
+        if cmd == "/voice": return False, voice_status(cfg)
+        if cmd == "/speak":
+            if not arg: return False, "Usage: /speak <text>"
+            return False, (f"[voice] {err}" if (err := speak_text(arg, cfg)) else "Spoke text.")
+        if chat_fn is None: return False, "Voice talk unavailable."
+        lang = arg.lower() or None
+        return (False, "Usage: /talk [en|hi]") if lang not in {None, "en", "hi"} else (False, talk_once(lang, cfg, chat_fn))
     return False, f"Unknown command: {cmd}. Type /help for options."
 
-def _handle_chat(text: str, memory: MemoryStore, registry: PermissionRegistry, client: OllamaClient) -> None:
+def _handle_chat(text: str, memory: MemoryStore, registry: PermissionRegistry, client: OllamaClient) -> str:
     mems = memory.search_memories(text, limit=3)
     sys_msg = SYSTEM_PROMPT + ("\n\nRelevant memories:\n" + "\n".join(f"- [#{m['id']}] ({m['category']}) {m['content']}" for m in mems) if mems else "")
     messages = [{"role": "system", "content": sys_msg}, *memory.recent_turns(limit=4), {"role": "user", "content": text}]
     state, buf = "pending", []
-
     def on_token(chunk: str) -> None:
         nonlocal state
         if state == "stream":
             if chunk: print(chunk, end="", flush=True)
             return
         buf.append(chunk)
-        if state == "json": return
-        combined = "".join(buf)
-        if not (stripped := combined.lstrip()): return
+        if state == "json" or not (stripped := (combined := "".join(buf)).lstrip()): return
         state = "json" if stripped.startswith("{") else "stream"
-        if state == "stream":
-            print(combined, end="", flush=True)
-            buf.clear()
-
+        if state == "stream": print(combined, end="", flush=True); buf.clear()
     res: OllamaResult = client.chat_stream(messages, think=False, on_token=on_token)
     if not res.ok:
         print(f"{'\n' if state == 'stream' else ''}[offline/error] {res.error or 'model request failed'}")
-        return
-    if state == "stream":
-        print()
-        note = res.content.strip()
+        return ""
+    if state == "stream": print(); note = res.content.strip()
     elif (call := parse_tool_call(res.content)) is not None:
-        print(_format_tool_result(registry.execute(call[0], call[1])))
-        note = f"Ran tool {call[0]}."
-    else:
-        note = res.content.strip()
-        print(note)
-    memory.add_turn("user", text)
-    memory.add_turn("assistant", note)
+        print(_format_tool_result(registry.execute(call[0], call[1]))); note = f"Ran tool {call[0]}."
+    else: note = res.content.strip(); print(note)
+    memory.add_turn("user", text); memory.add_turn("assistant", note)
+    return note
 
 def main(config: Config | None = None, confirm_cb: ConfirmFn | None = None) -> int:
     """Run the interactive terminal loop."""
@@ -151,18 +156,15 @@ def main(config: Config | None = None, confirm_cb: ConfirmFn | None = None) -> i
     memory = MemoryStore(cfg.memory_db_path)
     try:
         cfg, registry, client = build_runtime(config=cfg, confirm_cb=confirm_cb, memory=memory)
+        chat_fn = lambda t: _handle_chat(t, memory, registry, client)
         print(f"Personal AI Companion (working title) — model: {cfg.model} | Type /help or /quit")
         while True:
             try: line = input("\n> ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print("\nBye.")
-                return 0
+            except (EOFError, KeyboardInterrupt): print("\nBye."); return 0
             if not line: continue
             if line.startswith("/"):
-                should_exit, output = _handle_slash(line, registry, memory)
-                print(output)
+                should_exit, output = _handle_slash(line, registry, memory, cfg=cfg, chat_fn=chat_fn)
+                if output: print(output)
                 if should_exit: return 0
-            else:
-                _handle_chat(line, memory, registry, client)
-    finally:
-        memory.close()
+            else: chat_fn(line)
+    finally: memory.close()

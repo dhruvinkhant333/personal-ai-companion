@@ -11,3 +11,4 @@ Locked decisions for Milestone 1 of Personal AI Companion (working title).
 | 5 | Python environment | **Python 3.13/3.14 venv planned later** | System Python is currently `3.15.2`; deferring a pinned 3.13/3.14 virtualenv avoids early wheel/ecosystem compatibility issues until implementation dependencies are added. |
 | 6 | Tool safety | **Strict code-enforced tool permissions** | Permission checks are enforced in application code rather than relying on prompt instructions, ensuring hard guardrails for any tool invocation. |
 | 7 | Default local model | **`qwen3.5:4b`** | Selected from Milestone 1 benchmark (`37.13 tok/s`, `4.3 GB` VRAM, won 4/5 tests). |
+| 8 | Voice stack (Milestone 4) | **`faster-whisper` small int8 CPU + `piper-tts` CPU + PipeWire** | Offline push-to-talk EN/HI via `pw-record`/`pw-play`, lazy-imported in `.venv` (Python 3.13) so text CLI stays stdlib-only. |

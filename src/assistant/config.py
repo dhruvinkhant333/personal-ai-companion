@@ -18,6 +18,9 @@ class Config:
     num_ctx: int = 4096
     num_predict: int = 512
     timeout_s: int = 120
+    whisper_model: str = "small"
+    en_voice_model: str = "en_US-lessac-medium.onnx"
+    hi_voice_model: str = "hi_IN-rohan-medium.onnx"
 
     @property
     def data_dir(self) -> Path:
@@ -34,6 +37,10 @@ class Config:
     @property
     def memory_db_path(self) -> Path:
         return self.data_dir / "memory.db"
+
+    @property
+    def voice_models_dir(self) -> Path:
+        return self.workspace_root / "models" / "voice"
 
 
 def load_config(workspace_root: Path | None = None) -> Config:
