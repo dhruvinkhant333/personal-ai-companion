@@ -32,3 +32,9 @@ Do **not** perform any of the following without explicit user approval:
 - End every task with a plain-English **summary card (≤ 20 lines)**.
 - Cover what changed, checks run, and any blockers or next steps.
 - Do not include raw code dumps or giant logs in final responses.
+
+## Engineering Rules
+- Simplicity ladder: need it? → already in repo? → stdlib → native tool → minimum code.
+- Root-cause fixes only; no speculative wrappers or extra dependencies.
+- Never run `/swarm` for small edits.
+- Always test real user prompts (not only mocks) before committing prompt/voice edits.

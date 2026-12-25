@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_EN_VOICE = "en_US-lessac-medium.onnx"
-DEFAULT_HI_VOICE = "hi_IN-rohan-medium.onnx"
+DEFAULT_HI_VOICE = "hi_IN-priyamvada-medium.onnx"
+FALLBACK_HI_VOICE = "hi_IN-rohan-medium.onnx"
+_LEAD_SILENCE_MS = 300
 _VOICE_CACHE: dict[str, Any] = {}
 _MARKDOWN_CHARS_RE = re.compile(r"[*`#]+")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -49,20 +51,20 @@ def select_voice_path(
     en_voice: str = DEFAULT_EN_VOICE,
     hi_voice: str = DEFAULT_HI_VOICE,
 ) -> Path:
-    """Pick the Hindi or English Piper ONNX model, falling back to the other."""
+    """Pick the Hindi or English Piper ONNX model, falling back cleanly."""
     base = Path(models_dir)
-    primary, fallback = (
-        (hi_voice, en_voice) if contains_devanagari(text) else (en_voice, hi_voice)
+    raw_order = (
+        (hi_voice, FALLBACK_HI_VOICE, en_voice)
+        if contains_devanagari(text)
+        else (en_voice, hi_voice, FALLBACK_HI_VOICE)
     )
-    primary_path = base / primary
-    if primary_path.exists():
-        return primary_path
-    fallback_path = base / fallback
-    if fallback_path.exists():
-        return fallback_path
+    for name in dict.fromkeys(raw_order):
+        candidate = base / name
+        if candidate.exists():
+            return candidate
     raise TTSError(
         f"No Piper voice model found in {base}. "
-        f"Expected {en_voice} or {hi_voice}."
+        f"Expected {en_voice}, {hi_voice}, or {FALLBACK_HI_VOICE}."
     )
 
 
@@ -86,6 +88,40 @@ def _load_voice(voice_path: Path) -> Any:
     return voice
 
 
+def _load_syn_config(length_scale: float = 0.9) -> Any | None:
+    """Lazy-import Piper SynthesisConfig when supported."""
+    try:
+        from piper_tts import SynthesisConfig
+    except ImportError:
+        try:
+            from piper import SynthesisConfig
+        except ImportError:
+            return None
+    try:
+        return SynthesisConfig(length_scale=length_scale)
+    except TypeError:
+        return None
+
+
+def _prepend_silence_wav(wav_path: Path, lead_ms: int = _LEAD_SILENCE_MS) -> None:
+    """Prepend zero PCM lead silence so USB headsets wake before speech."""
+    if not wav_path.exists() or wav_path.stat().st_size <= 44:
+        return
+    try:
+        with wave.open(str(wav_path), "rb") as rf:
+            params = rf.getparams()
+            frames = rf.readframes(params.nframes)
+        silence_frames = int(params.framerate * lead_ms / 1000)
+        if silence_frames <= 0:
+            return
+        silence = b"\x00" * (silence_frames * params.nchannels * params.sampwidth)
+        with wave.open(str(wav_path), "wb") as wf:
+            wf.setparams(params)
+            wf.writeframes(silence + frames)
+    except (wave.Error, EOFError, OSError):
+        return
+
+
 def synthesize_to_wav(
     text: str,
     out_path: str | Path,
@@ -105,7 +141,15 @@ def synthesize_to_wav(
         hi_voice=hi_voice,
     )
     voice = _load_voice(voice_path)
+    syn_cfg = _load_syn_config(length_scale=0.9)
     dest = Path(out_path)
     with wave.open(str(dest), "wb") as wf:
-        voice.synthesize_wav(clean, wf)
+        if syn_cfg is not None:
+            try:
+                voice.synthesize_wav(clean, wf, syn_config=syn_cfg)
+            except TypeError:
+                voice.synthesize_wav(clean, wf)
+        else:
+            voice.synthesize_wav(clean, wf)
+    _prepend_silence_wav(dest)
     return dest

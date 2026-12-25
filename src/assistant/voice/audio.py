@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import time
 
 RECORD_CMD = "pw-record"
 PLAY_CMD = "pw-play"
@@ -75,6 +76,7 @@ def _read_stderr_snippet(proc: subprocess.Popen[bytes], limit: int = 300) -> str
 def record_push_to_talk(
     out_path: str | Path,
     input_fn: Callable[[str], str] = input,
+    warmup_sec: float = 0.35,
 ) -> Path:
     """Record 16 kHz mono s16 WAV audio until the user presses Enter."""
     if not shutil.which(RECORD_CMD):
@@ -82,7 +84,6 @@ def record_push_to_talk(
 
     target = Path(out_path)
     stderr_snippet = ""
-    print(LIVE_PROMPT, flush=True)
     proc: subprocess.Popen[bytes] | None = None
     try:
         proc = subprocess.Popen(
@@ -100,6 +101,9 @@ def record_push_to_talk(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
+        if warmup_sec > 0:
+            time.sleep(warmup_sec)
+        print(LIVE_PROMPT, flush=True)
         try:
             input_fn("")
         except (EOFError, KeyboardInterrupt):

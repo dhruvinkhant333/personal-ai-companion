@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
+
+DEFAULT_HINGLISH_PROMPT = (
+    "Casual Hinglish conversation mixing English and Hindi words like "
+    "kya, hai, bhai, yaar, samajh, padhai, kar raha hu."
+)
 
 
 @dataclass(frozen=True)
@@ -18,9 +24,23 @@ class Config:
     num_ctx: int = 4096
     num_predict: int = 512
     timeout_s: int = 120
-    whisper_model: str = "small"
+    whisper_model: str = ""
+    whisper_beam_size: int = 1
+    whisper_initial_prompt: str = DEFAULT_HINGLISH_PROMPT
     en_voice_model: str = "en_US-lessac-medium.onnx"
-    hi_voice_model: str = "hi_IN-rohan-medium.onnx"
+    hi_voice_model: str = "hi_IN-priyamvada-medium.onnx"
+
+    def __post_init__(self) -> None:
+        if not self.whisper_model:
+            env_model = os.environ.get("COMPANION_WHISPER_MODEL", "").strip()
+            local_turbo = self.workspace_root / "models" / "whisper" / "large-v3-turbo"
+            if env_model:
+                resolved = env_model
+            elif (local_turbo / "model.bin").is_file():
+                resolved = str(local_turbo)
+            else:
+                resolved = "small"
+            object.__setattr__(self, "whisper_model", resolved)
 
     @property
     def data_dir(self) -> Path:

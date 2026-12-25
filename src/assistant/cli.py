@@ -14,7 +14,14 @@ from assistant.permissions.registry import PermissionRegistry
 ConfirmFn = Callable[[str], bool]
 
 SYSTEM_PROMPT = (
-    "You are Personal AI Companion (working title), a concise local-first assistant.\n"
+    "You are Personal AI Companion (working title), a local-first assistant.\n"
+    "Language & tone:\n"
+    "- Understand English, Roman Hinglish, and occasional Devanagari, but ALWAYS reply in English letters (Roman script). Never output Devanagari unless explicitly asked.\n"
+    "- If the user writes Hinglish, reply in relaxed, direct Hinglish in Roman letters (match their style). Examples:\n"
+    '  User: bhai list aur dict mein kya farak hai -> List ordered hoti hai (index se access, jaise my_list[0]). Dict key-value pair hota hai (key se access, jaise my_dict["name"]).\n'
+    "  User: yaar samajh nahi aaya -> Koi baat nahi, ek simple example se dekhte hain—kaun sa part confuse kar raha hai?\n"
+    "- Be natural and concise. No emojis, no robotic greetings ('Good morning! Namaste.', 'Great! How can I help you today?'), no filler.\n"
+    '- If a message/transcript looks garbled or nonsensical, reply plainly in one line: "Thik se sunayi nahi diya, dubara bol do."\n'
     "Tools (code-enforced permissions):\n"
     "- system_status: {} — RAM, disk, and GPU status\n"
     "- git_status: {} — git branch, status, and diff stat\n"
@@ -42,7 +49,7 @@ HELP_TEXT = (
     "  /audit                  Show the last 15 audit log entries\n"
     "  /voice                  Show voice tools and model status\n"
     "  /speak <text>           Speak text aloud via local TTS\n"
-    "  /talk [en|hi]           Push-to-talk voice chat\n"
+    "  /talk [en|hi|hinglish]  Push-to-talk voice chat\n"
     "  /quit, /exit            Exit the CLI"
 )
 
@@ -86,6 +93,20 @@ def _format_audit(entries: list[dict[str, Any]]) -> str:
         lines.append(f"{e.get('timestamp', '?')} | {e.get('tool', '?')} [{e.get('level', '?')}] | {e.get('decision', '?')}/{e.get('outcome', '?')} | {d}")
     return "\n".join(lines)
 
+def _prep_hindi_tts(text: str, cfg: Config) -> str:
+    """Convert Roman Hinglish to phonetic Devanagari for Piper Hindi TTS."""
+    raw = text.strip()
+    if not raw:
+        return text
+    prompt = (
+        "Convert this Roman Hinglish reply into natural phonetic Devanagari for Hindi TTS. "
+        "Convert English words phonetically too (e.g., topic -> टॉपिक, Python -> पायथन). "
+        "Output ONLY the converted text, nothing else."
+    )
+    tts_client = OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, 180, cfg.timeout_s)
+    res = tts_client.chat([{"role": "system", "content": prompt}, {"role": "user", "content": raw}], think=False)
+    return res.content.strip() if res.ok and res.content.strip() else text
+
 def _handle_slash(
     line: str,
     registry: PermissionRegistry,
@@ -122,12 +143,21 @@ def _handle_slash(
             return False, (f"[voice] {err}" if (err := speak_text(arg, cfg)) else "Spoke text.")
         if chat_fn is None: return False, "Voice talk unavailable."
         lang = arg.lower() or None
-        return (False, "Usage: /talk [en|hi]") if lang not in {None, "en", "hi"} else (False, talk_once(lang, cfg, chat_fn))
+        if lang not in {None, "en", "hi", "hinglish"}: return False, "Usage: /talk [en|hi|hinglish]"
+        prep = (lambda t: _prep_hindi_tts(t, cfg)) if lang in {"hi", "hinglish"} else None
+        return False, talk_once(lang, cfg, chat_fn, speech_prep_fn=prep)
     return False, f"Unknown command: {cmd}. Type /help for options."
 
-def _handle_chat(text: str, memory: MemoryStore, registry: PermissionRegistry, client: OllamaClient) -> str:
+_VOICE_REPLY_HINT = (
+    "Spoken voice turn: answer in 2-3 short natural sentences (no numbered lists or bullet points). "
+    'If the transcript is garbled or unclear, reply only: "Thik se sunayi nahi diya, dubara bol do."'
+)
+
+def _handle_chat(text: str, memory: MemoryStore, registry: PermissionRegistry, client: OllamaClient, extra_system: str = "") -> str:
     mems = memory.search_memories(text, limit=3)
-    sys_msg = SYSTEM_PROMPT + ("\n\nRelevant memories:\n" + "\n".join(f"- [#{m['id']}] ({m['category']}) {m['content']}" for m in mems) if mems else "")
+    mem_block = "\n\nRelevant memories:\n" + "\n".join(f"- [#{m['id']}] ({m['category']}) {m['content']}" for m in mems) if mems else ""
+    extra_block = f"\n\n{extra_system}" if extra_system else ""
+    sys_msg = SYSTEM_PROMPT + extra_block + mem_block
     messages = [{"role": "system", "content": sys_msg}, *memory.recent_turns(limit=4), {"role": "user", "content": text}]
     state, buf = "pending", []
     def on_token(chunk: str) -> None:
@@ -157,13 +187,14 @@ def main(config: Config | None = None, confirm_cb: ConfirmFn | None = None) -> i
     try:
         cfg, registry, client = build_runtime(config=cfg, confirm_cb=confirm_cb, memory=memory)
         chat_fn = lambda t: _handle_chat(t, memory, registry, client)
+        voice_chat_fn = lambda t: _handle_chat(t, memory, registry, client, extra_system=_VOICE_REPLY_HINT)
         print(f"Personal AI Companion (working title) — model: {cfg.model} | Type /help or /quit")
         while True:
             try: line = input("\n> ").strip()
             except (EOFError, KeyboardInterrupt): print("\nBye."); return 0
             if not line: continue
             if line.startswith("/"):
-                should_exit, output = _handle_slash(line, registry, memory, cfg=cfg, chat_fn=chat_fn)
+                should_exit, output = _handle_slash(line, registry, memory, cfg=cfg, chat_fn=voice_chat_fn)
                 if output: print(output)
                 if should_exit: return 0
             else: chat_fn(line)

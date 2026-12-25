@@ -24,7 +24,7 @@ from assistant.voice.tts import (  # noqa: E402
 )
 
 EN_MODEL = "en_US-lessac-medium.onnx"
-HI_MODEL = "hi_IN-rohan-medium.onnx"
+HI_MODEL = "hi_IN-priyamvada-medium.onnx"
 
 
 def _make_fake_piper(captured: list[str]) -> types.ModuleType:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,12 @@ def _load_model(model_size: str) -> Any:
         raise STTError(
             "faster-whisper is not installed. Run with .venv Python."
         ) from exc
-    model = WhisperModel(model_size, device="cpu", compute_type="int8")
+    model = WhisperModel(
+        model_size,
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=min(8, os.cpu_count() or 4),
+    )
     _MODEL_CACHE[model_size] = model
     return model
 
@@ -44,6 +50,8 @@ def transcribe_wav(
     wav_path: str | Path,
     model_size: str = "small",
     language: str | None = None,
+    beam_size: int = 1,
+    initial_prompt: str | None = None,
 ) -> tuple[str, str]:
     """Transcribe a WAV file locally and return (transcript, detected_language)."""
     if language not in _ALLOWED_LANGUAGES:
@@ -59,7 +67,8 @@ def transcribe_wav(
         str(path),
         language=language,
         vad_filter=True,
-        beam_size=1,
+        beam_size=beam_size,
+        initial_prompt=initial_prompt,
     )
     parts = [text for seg in segments if (text := seg.text.strip())]
     transcript = " ".join(parts)
