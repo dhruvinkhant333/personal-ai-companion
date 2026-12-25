@@ -66,6 +66,7 @@ def build_system_prompt(cfg: Config | None = None) -> str:
         '- set_reminder: {"label": "<text>", "minutes": <num>} — set persistent reminder (confirms)\n'
         "- list_reminders: {} — list pending reminders\n"
         '- cancel_reminder: {"id": <int>} — cancel pending reminder by ID (confirms)\n'
+        "- Desktop actions: When the user asks to open an app, open a URL, or set/list/cancel a reminder, ALWAYS emit the JSON tool call (open_app, open_url, set_reminder, list_reminders, cancel_reminder) — never pretend an action ran in plain text.\n"
         "When [Project Knowledge] is provided or the user asks about their own project/code, answer strictly from those file:line hits (or call search_knowledge) and never invent libraries or functions.\n"
         "For a tool call, reply with STRICT raw JSON only (no fences, no extra text):\n"
         '{"tool": "<name>", "args": {...}}\n'
@@ -132,8 +133,18 @@ def build_runtime(config: Config | None = None, confirm_cb: ConfirmFn | None = N
     return cfg, registry, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=cfg.temperature)
 
 def parse_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
-    """Return (tool, args) if text is a strict raw JSON tool call, else None."""
+    """Return (tool, args) if text is a strict JSON tool call (raw or fenced), else None."""
     raw = text.strip()
+    if raw.startswith("```") and raw.endswith("```") and len(raw) >= 6:
+        inner = raw[3:-3].strip()
+        if "\n" in inner:
+            first, rest = inner.split("\n", 1)
+            if first.strip().lower() in {"", "json"}:
+                raw = rest.strip()
+            else:
+                return None
+        else:
+            raw = inner
     if not (raw.startswith("{") and raw.endswith("}")): return None
     try: data = json.loads(raw)
     except json.JSONDecodeError: return None

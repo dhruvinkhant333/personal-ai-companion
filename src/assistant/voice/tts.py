@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import re
+import sys
 import wave
 from array import array
 from pathlib import Path
@@ -208,7 +209,8 @@ def synthesize_pcm(text: str, cfg: Config) -> tuple[bytes, int, int, int]:
         try:
             from assistant.voice.providers import get_tts_provider
             return get_tts_provider("edge").synthesize_pcm(text, cfg)  # type: ignore[attr-defined]
-        except Exception:
+        except Exception as exc:
+            print(f"[TTS error] edge-tts failed ({exc}); falling back to piper", file=sys.stderr, flush=True)
             fallback_model = cfg.voice_fallback_model or cfg.en_voice_model
             return _synth_raw_wav_parts(
                 clean, cfg.voice_models_dir,
@@ -261,7 +263,8 @@ def synthesize_to_wav(
                 voice_lead_silence_ms=lead_silence_ms,
             )
             return get_tts_provider("edge").synthesize(text, dest, edge_cfg)  # type: ignore[arg-type]
-        except Exception:
+        except Exception as exc:
+            print(f"[TTS error] edge-tts failed ({exc}); falling back to piper", file=sys.stderr, flush=True)
             preferred_voice = fallback_voice or en_voice
             single_voice = True
     frames, sr, sw, ch = _synth_raw_wav_parts(

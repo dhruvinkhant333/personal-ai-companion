@@ -23,9 +23,10 @@ from assistant.actions.desktop import (  # noqa: E402
     send_desktop_notification,
     validate_web_url,
 )
-from assistant.cli import _handle_slash, build_runtime  # noqa: E402
+from assistant.cli import _handle_slash, build_runtime, parse_tool_call  # noqa: E402
 from assistant.config import Config  # noqa: E402
 from assistant.memory import MemoryStore  # noqa: E402
+from assistant.models.ollama_client import OllamaResult  # noqa: E402
 from assistant.ui.server import create_server  # noqa: E402
 
 
@@ -226,6 +227,294 @@ class TestMilestone8(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
             t.join(timeout=2)
+
+    def test_ui_chat_buffers_tool_call_confirms_and_replies_naturally(self) -> None:
+        self.assertEqual(
+            parse_tool_call('```json\n{"tool": "open_app", "args": {"app": "calculator"}}\n```'),
+            ("open_app", {"app": "calculator"}),
+        )
+
+        class _ToolFakeLLM:
+            model = "qwen3.5:4b"
+
+            def __init__(self) -> None:
+                self.calls: list[list[dict]] = []
+
+            def chat_stream(self, messages, model=None, think=False, on_token=None, on_thinking=None):
+                self.calls.append(list(messages))
+                if len(self.calls) == 1:
+                    text = '```json\n{"tool": "open_app", "args": {"app": "calculator"}}\n```'
+                else:
+                    text = "Done, I opened the calculator for you."
+                for ch in (text[:12], text[12:]):
+                    if on_token:
+                        on_token(ch)
+                return OllamaResult(ok=True, content=text, model=model or self.model)
+
+        fake_llm = _ToolFakeLLM()
+        srv = create_server(cfg=self.cfg, host="127.0.0.1", port=0, client=fake_llm)
+        srv.bridge.scheduler.stop()
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port, tok = srv.server_address[1], srv.bridge.token
+            sse_box: list[str] = []
+
+            def run_chat() -> None:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request(
+                    "POST", "/api/chat",
+                    body=json.dumps({"message": "I need to do quick math right now", "think_mode": "off", "lang": "en"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Companion-Token": tok},
+                )
+                sse_box.append(conn.getresponse().read().decode("utf-8"))
+                conn.close()
+
+            with (
+                patch("assistant.actions.desktop.shutil.which", return_value="/usr/bin/kcalc"),
+                patch("assistant.actions.desktop.subprocess.Popen", return_value=MagicMock(pid=999)) as mock_popen,
+            ):
+                ct = threading.Thread(target=run_chat, daemon=True)
+                ct.start()
+                import time
+                pending = None
+                deadline = time.time() + 3.0
+                while time.time() < deadline:
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    conn.request("GET", "/api/status")
+                    status = json.loads(conn.getresponse().read().decode("utf-8"))
+                    conn.close()
+                    if status.get("pending_confirmation"):
+                        pending = status["pending_confirmation"]
+                        self.assertEqual(status["state"], "WAITING_APPROVAL")
+                        break
+                    time.sleep(0.03)
+                self.assertIsNotNone(pending)
+                assert pending is not None
+                self.assertEqual(pending["tool"], "open_app")
+                self.assertIn("calculator", pending["summary"])
+
+                cconn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                cconn.request(
+                    "POST", "/api/confirm",
+                    body=json.dumps({"id": pending["id"], "approved": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Companion-Token": tok},
+                )
+                cconn.getresponse().read()
+                cconn.close()
+                ct.join(timeout=5)
+                mock_popen.assert_called_once()
+
+            raw = sse_box[0]
+            tokens = []
+            events = []
+            for blk in raw.strip().split("\n\n"):
+                ev, data = "", ""
+                for line in blk.splitlines():
+                    if line.startswith("event:"): ev = line.split(":", 1)[1].strip()
+                    elif line.startswith("data:"): data = line.split(":", 1)[1].strip()
+                if ev and data:
+                    parsed = json.loads(data)
+                    events.append((ev, parsed))
+                    if ev == "token":
+                        tokens.append(parsed.get("text", ""))
+            joined = "".join(tokens)
+            self.assertEqual(joined, "Done, I opened the calculator for you.")
+            self.assertNotIn("{", joined)
+            self.assertTrue(any(e == "tool" and d.get("tool") == "open_app" for e, d in events))
+            self.assertEqual(len(fake_llm.calls), 2)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_voice_interrupt_kills_active_playback_and_edge_timeout(self) -> None:
+        from assistant.voice.audio import register_playback_proc, unregister_playback_proc
+        from assistant.voice.providers import edge_provider
+
+        self.assertLessEqual(edge_provider._TIMEOUT_S, 6.0)
+        srv = create_server(cfg=self.cfg, host="127.0.0.1", port=0)
+        srv.bridge.scheduler.stop()
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        fake_proc = MagicMock()
+        fake_proc.poll.return_value = None
+        register_playback_proc(fake_proc)
+        try:
+            port, tok = srv.server_address[1], srv.bridge.token
+            # Missing token -> 403
+            c0 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c0.request("POST", "/api/voice/interrupt", body=b"{}", headers={"Content-Type": "application/json"})
+            self.assertEqual(c0.getresponse().status, 403)
+            c0.close()
+
+            srv.bridge.set_state("SPEAKING")
+            c1 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c1.request(
+                "POST", "/api/voice/interrupt", body=b"{}",
+                headers={"Content-Type": "application/json", "X-Companion-Token": tok},
+            )
+            resp = c1.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            c1.close()
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["state"], "LISTENING")
+            self.assertEqual(data["interrupted"], 1)
+            self.assertTrue(srv.bridge.stop_speaking_event.is_set())
+            fake_proc.terminate.assert_called_once()
+        finally:
+            unregister_playback_proc(fake_proc)
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_explicit_open_terminal_does_not_fake_success_when_binary_missing(self) -> None:
+        class _NeverFakeLLM:
+            model = "qwen3.5:4b"
+            def __init__(self) -> None: self.calls = 0
+            def chat_stream(self, _msgs, model=None, think=False, on_token=None, on_thinking=None):
+                self.calls += 1
+                # Even if model returns empty or tries to fake, tool outcome is error
+                return OllamaResult(ok=False, content="", error="offline", model=model or self.model)
+
+        fake_llm = _NeverFakeLLM()
+        srv = create_server(cfg=self.cfg, host="127.0.0.1", port=0, client=fake_llm)
+        srv.bridge.scheduler.stop()
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port, tok = srv.server_address[1], srv.bridge.token
+            with (
+                patch("assistant.actions.desktop.shutil.which", return_value=None),
+                patch("assistant.actions.desktop.subprocess.Popen") as mock_popen,
+            ):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request(
+                    "POST", "/api/chat",
+                    body=json.dumps({"message": "open terminal", "think_mode": "off", "lang": "en"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Companion-Token": tok},
+                )
+                raw = conn.getresponse().read().decode("utf-8")
+                conn.close()
+                mock_popen.assert_not_called()
+
+            self.assertIn("event: tool", raw)
+            self.assertIn("No installed binary found for 'terminal'", raw)
+            self.assertIn("Couldn't run open_app", raw)
+            self.assertNotIn("Opened 'terminal'", raw)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_interrupt_does_not_block_next_hinglish_turn_and_edge_fallback(self) -> None:
+        import io, types
+        edge_cfg = Config(
+            workspace_root=self.root,
+            voice_provider="edge",
+            voice_model="en-IN-NeerjaNeural",
+            voice_fallback_model="en_US-lessac-medium.onnx",
+        )
+
+        class _HinglishLLM:
+            model = "qwen3.5:4b"
+            def chat_stream(self, _msgs, model=None, think=False, on_token=None, on_thinking=None):
+                txt = "Samajh gayi, ready hoon."
+                if on_token:
+                    on_token(txt)
+                return OllamaResult(ok=True, content=txt, model=model or self.model)
+
+        srv = create_server(cfg=edge_cfg, host="127.0.0.1", port=0, client=_HinglishLLM())
+        srv.bridge.scheduler.stop()
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port, tok = srv.server_address[1], srv.bridge.token
+            # (a) Interrupt first, then run next Hinglish /api/voice/stop turn
+            ci = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            ci.request("POST", "/api/voice/interrupt", body=b"{}", headers={"Content-Type": "application/json", "X-Companion-Token": tok})
+            self.assertEqual(ci.getresponse().status, 200)
+            ci.close()
+            self.assertTrue(srv.bridge.stop_speaking_event.is_set())
+
+            wav1 = self.root / "hi1.wav"
+            wav1.write_bytes(b"RIFFdata")
+            srv.bridge.rec_proc = types.SimpleNamespace(poll=lambda: 0)  # type: ignore[assignment]
+            srv.bridge.rec_wav = wav1
+            srv.bridge.rec_lang = "hinglish"
+            with (
+                patch("assistant.voice.audio._stop_process"),
+                patch("assistant.voice.stt.transcribe_wav", return_value=("kya haal hai", "hi")),
+                patch("assistant.voice.providers.edge_provider.stream_edge_to_pwcat", return_value=15.0) as mock_edge,
+                patch.object(srv.bridge, "_prep_sentence") as mock_prep,
+            ):
+                c1 = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c1.request("POST", "/api/voice/stop", body=b'{"lang":"hinglish"}', headers={"Content-Type": "application/json", "X-Companion-Token": tok})
+                r1 = c1.getresponse()
+                self.assertEqual(r1.status, 200)
+                r1.read()
+                c1.close()
+            mock_edge.assert_called_once()
+            mock_prep.assert_not_called()
+
+            # (c) edge-tts fails during Hinglish turn -> logs [TTS error], falls back to piper & plays
+            wav2 = self.root / "hi2.wav"
+            wav2.write_bytes(b"RIFFdata")
+            srv.bridge.rec_proc = types.SimpleNamespace(poll=lambda: 0)  # type: ignore[assignment]
+            srv.bridge.rec_wav = wav2
+            srv.bridge.rec_lang = "hinglish"
+            stderr_buf = io.StringIO()
+            with (
+                patch("assistant.voice.audio._stop_process"),
+                patch("assistant.voice.stt.transcribe_wav", return_value=("namaste", "hi")),
+                patch("assistant.voice.providers.edge_provider.stream_edge_to_pwcat", side_effect=RuntimeError("network down")),
+                patch("assistant.voice.tts.synthesize_pcm", return_value=(b"\x01\x00" * 16, 22050, 2, 1)) as mock_fb_synth,
+                patch("assistant.voice.audio.play_pcm_stream", side_effect=lambda it, *a, **kw: list(it)) as mock_play,
+                patch("sys.stderr", stderr_buf),
+            ):
+                c2 = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c2.request("POST", "/api/voice/stop", body=b'{"lang":"hinglish"}', headers={"Content-Type": "application/json", "X-Companion-Token": tok})
+                r2 = c2.getresponse()
+                self.assertEqual(r2.status, 200)
+                r2.read()
+                c2.close()
+            self.assertIn("[TTS error]", stderr_buf.getvalue())
+            mock_fb_synth.assert_called_once()
+            self.assertEqual(mock_fb_synth.call_args.args[1].voice_provider, "piper")
+            mock_play.assert_called_once()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2)
+
+    def test_live_speaker_enqueues_first_sentence_before_final_token(self) -> None:
+        from assistant.ui.server import _LiveSpeaker
+        import time
+
+        edge_cfg = Config(workspace_root=self.root, voice_provider="edge")
+        srv = create_server(cfg=edge_cfg, host="127.0.0.1", port=0)
+        srv.bridge.scheduler.stop()
+        seen: list[str] = []
+        first_seen = threading.Event()
+
+        def fake_stream(sent: str, _cfg: Config, stop_check=None) -> float:
+            seen.append(sent)
+            first_seen.set()
+            return 10.0
+
+        try:
+            with patch("assistant.voice.providers.edge_provider.stream_edge_to_pwcat", side_effect=fake_stream):
+                speaker = _LiveSpeaker(srv.bridge, use_prep=False, lang="hinglish")
+                speaker.feed("Pehla sentence complete hai. ")
+                # Sentence 1 must be consumed BEFORE calling feed() for sentence 2 or finish()
+                self.assertTrue(first_seen.wait(timeout=2.0), "Sentence 1 was not sent to TTS before stream ended")
+                self.assertEqual(seen, ["Pehla sentence complete hai."])
+                speaker.feed("Doosra sentence ab aaya.")
+                speaker.finish()
+            self.assertEqual(seen, ["Pehla sentence complete hai.", "Doosra sentence ab aaya."])
+        finally:
+            srv.server_close()
 
 
 if __name__ == "__main__":

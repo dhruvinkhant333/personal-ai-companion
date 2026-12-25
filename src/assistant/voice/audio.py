@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import wave
 
@@ -16,6 +17,56 @@ CAT_CMD = "pw-cat"
 _SENT_SPLIT_RE = re.compile(r"(?<=[.?!।])\s+")
 LIVE_PROMPT = "[MIC LIVE — speak now, press Enter to stop]"
 OFF_PROMPT = "[MIC OFF]"
+
+_ACTIVE_PLAY_LOCK = threading.Lock()
+_ACTIVE_PLAY_PROCS: set[subprocess.Popen[bytes]] = set()
+_ACTIVE_STOP_EVENT: threading.Event | None = None
+
+
+def set_playback_stop_event(ev: threading.Event | None) -> None:
+    """Register the active stop_speaking_event checked by play_pcm_stream / play_wav."""
+    global _ACTIVE_STOP_EVENT
+    _ACTIVE_STOP_EVENT = ev
+
+
+def register_playback_proc(proc: subprocess.Popen[bytes]) -> None:
+    """Track an active playback/decode subprocess so barge-in can kill it immediately."""
+    with _ACTIVE_PLAY_LOCK:
+        _ACTIVE_PLAY_PROCS.add(proc)
+
+
+def unregister_playback_proc(proc: subprocess.Popen[bytes]) -> None:
+    """Remove a finished playback/decode subprocess from tracking."""
+    with _ACTIVE_PLAY_LOCK:
+        _ACTIVE_PLAY_PROCS.discard(proc)
+
+
+def stop_active_playback() -> int:
+    """Terminate/kill all active playback processes immediately; return count."""
+    with _ACTIVE_PLAY_LOCK:
+        procs = list(_ACTIVE_PLAY_PROCS)
+        _ACTIVE_PLAY_PROCS.clear()
+    for proc in procs:
+        if proc.poll() is not None:
+            continue
+        try:
+            proc.terminate()
+        except OSError:
+            continue
+        try:
+            proc.wait(timeout=0.4)
+            continue
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            continue
+        try:
+            proc.wait(timeout=0.4)
+        except subprocess.TimeoutExpired:
+            pass
+    return len(procs)
 
 
 class AudioError(RuntimeError):
@@ -129,32 +180,48 @@ def record_push_to_talk(
     return target
 
 
-def play_wav(wav_path: str | Path) -> None:
-    """Play a WAV file via pw-play."""
+def play_wav(wav_path: str | Path, stop_event: threading.Event | None = None) -> None:
+    """Play a WAV file via pw-play (interruptible via stop_event / stop_active_playback)."""
     if not shutil.which(PLAY_CMD):
         raise AudioError("pw-play not found on PATH.")
 
     target = Path(wav_path)
     if not target.exists():
         raise AudioError(f"WAV file not found: {wav_path}")
+    if stop_event is not None and stop_event.is_set():
+        return
 
+    proc: subprocess.Popen[bytes] | None = None
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             [PLAY_CMD, str(target)],
             shell=False,
-            capture_output=True,
-            text=True,
-            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
+        register_playback_proc(proc)
+        while proc.poll() is None:
+            if stop_event is not None and stop_event.is_set():
+                proc.terminate()
+                break
+            time.sleep(0.03)
+        proc.wait(timeout=2)
     except OSError as exc:
+        if stop_event is not None and stop_event.is_set():
+            return
         raise AudioError(f"Failed to run {PLAY_CMD}: {exc}") from exc
+    finally:
+        if proc is not None:
+            unregister_playback_proc(proc)
+            stderr = _read_stderr_snippet(proc)
+        else:
+            stderr = ""
 
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()[:300]
-        suffix = f": {detail}" if detail else ""
-        raise AudioError(
-            f"{PLAY_CMD} exited with status {result.returncode}{suffix}"
-        )
+    if stop_event is not None and stop_event.is_set():
+        return
+    if proc is not None and proc.returncode not in (0, None):
+        suffix = f": {stderr}" if stderr else ""
+        raise AudioError(f"{PLAY_CMD} exited with status {proc.returncode}{suffix}")
 
 
 def split_sentences(text: str, min_chars: int = 24) -> list[str]:
@@ -185,9 +252,13 @@ def play_pcm_stream(
     sample_rate: int,
     channels: int = 1,
     lead_silence_ms: int = 150,
+    stop_event: threading.Event | None = None,
 ) -> None:
     """Stream raw s16 PCM chunks via pw-cat with single startup lead silence (fallback: pw-play)."""
     silence = b"\x00" * (max(0, int(sample_rate * lead_silence_ms / 1000)) * max(1, channels) * 2)
+    eff_stop = stop_event if stop_event is not None else _ACTIVE_STOP_EVENT
+    if eff_stop is not None and eff_stop.is_set():
+        return
     if shutil.which(CAT_CMD):
         proc: subprocess.Popen[bytes] | None = None
         wrote_lead = False
@@ -199,8 +270,11 @@ def play_pcm_stream(
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
+            register_playback_proc(proc)
             assert proc.stdin is not None
             for chunk in chunk_iter:
+                if eff_stop is not None and eff_stop.is_set():
+                    break
                 if not chunk:
                     continue
                 if not wrote_lead:
@@ -209,26 +283,38 @@ def play_pcm_stream(
                     wrote_lead = True
                 proc.stdin.write(chunk)
                 proc.stdin.flush()
-            proc.stdin.close()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            if eff_stop is not None and eff_stop.is_set():
+                return
             proc.wait(timeout=30)
+            if eff_stop is not None and eff_stop.is_set():
+                return
             if proc.returncode not in (0, None):
                 detail = _read_stderr_snippet(proc)
                 raise AudioError(f"{CAT_CMD} exited with status {proc.returncode}" + (f": {detail}" if detail else ""))
             return
         except OSError as exc:
+            if eff_stop is not None and eff_stop.is_set():
+                return
             raise AudioError(f"Failed to stream via {CAT_CMD}: {exc}") from exc
         finally:
-            if proc is not None and proc.poll() is None:
-                _stop_process(proc)
             if proc is not None:
+                unregister_playback_proc(proc)
+                if proc.poll() is None:
+                    _stop_process(proc)
                 _read_stderr_snippet(proc)
 
     # Fallback: concatenate to temp WAV and play with pw-play.
     pcm_all = bytearray()
     for chunk in chunk_iter:
+        if eff_stop is not None and eff_stop.is_set():
+            return
         if chunk:
             pcm_all.extend(chunk)
-    if not pcm_all:
+    if not pcm_all or (eff_stop is not None and eff_stop.is_set()):
         return
     tmp_path: Path | None = None
     try:
@@ -239,7 +325,7 @@ def play_pcm_stream(
             wf.setsampwidth(2)
             wf.setframerate(sample_rate)
             wf.writeframes(silence + bytes(pcm_all))
-        play_wav(tmp_path)
+        play_wav(tmp_path, stop_event=eff_stop)
     finally:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)

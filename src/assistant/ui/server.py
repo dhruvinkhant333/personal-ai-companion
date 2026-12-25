@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import importlib.util, json, os, queue, secrets, shutil, sqlite3, subprocess, tempfile, threading, time
+import importlib.util, json, os, queue, re, secrets, shutil, sqlite3, subprocess, sys, tempfile, threading, time
 from contextlib import closing
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -45,6 +46,191 @@ def _lang_inline_tag(lang: str) -> str:
     return _LANG_INLINE_TAGS[_norm_lang(lang)]
 
 
+_APP_ALIASES = {"vs code": "vscode", "code": "vscode", "file manager": "files", "explorer": "files", "calc": "calculator"}
+_EXPLICIT_OPEN_EN_RE = re.compile(r"^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+|my\s+)?([a-z][a-z0-9 _-]{1,24})[.!]*$", re.IGNORECASE)
+_EXPLICIT_OPEN_HI_RE = re.compile(r"^(?:please\s+)?([a-z][a-z0-9 _-]{1,24})\s+(?:khol(?:o|\s+do)?|open\s+kar(?:o|\s+do)?)[.!]*$", re.IGNORECASE)
+
+
+def _detect_explicit_app_request(text: str, apps_map: dict[str, list[str]]) -> tuple[str, dict[str, Any]] | None:
+    raw = text.strip()
+    if not raw or "?" in raw:
+        return None
+    m = _EXPLICIT_OPEN_EN_RE.match(raw) or _EXPLICIT_OPEN_HI_RE.match(raw)
+    if m is None:
+        return None
+    target = " ".join(m.group(1).strip().lower().split())
+    target = _APP_ALIASES.get(target, target)
+    return ("open_app", {"app": target}) if target in apps_map else None
+
+
+def _short_voice_tool_reply(name: str, args: dict[str, Any], tres: dict[str, Any], lang: str) -> str:
+    hi = _norm_lang(lang) == "hinglish"
+    status = str(tres.get("status", "ok" if tres.get("ok") else "error"))
+    if status == "denied":
+        return "Theek hai, cancel kar diya." if hi else "Okay, cancelled."
+    if not tres.get("ok"):
+        err = str(tres.get("error") or status).strip()
+        if name == "open_app":
+            app = str(args.get("app") or "app")
+            return f"{app} nahi khul paya: {err}" if hi else f"I couldn't open {app}: {err}"
+        return f"{name} nahi chal paya: {err}" if hi else f"Couldn't run {name}: {err}"
+    if name == "open_app":
+        app = str(args.get("app") or "app")
+        return f"Ho gaya, maine {app} khol diya." if hi else f"Done, I opened {app}."
+    if name == "open_url":
+        return "Link khol diya." if hi else "Opened the link."
+    if name == "set_reminder":
+        label = str(args.get("label") or "reminder").strip()
+        return f"Done, {label} ka reminder set kar diya." if hi else f"Done, reminder set for {label}."
+    if name == "cancel_reminder":
+        return "Reminder cancel kar diya." if hi else "Cancelled that reminder."
+    return str(tres.get("result") or "Done.").strip().splitlines()[0]
+
+
+_SENT_BOUNDARY_RE = re.compile(r"(.*?[.?!।])(?:\s+|$)", re.DOTALL)
+
+
+class _LiveSpeaker:
+    """Overlaps first-sentence TTS synthesis/playback with live Ollama streaming."""
+
+    def __init__(self, bridge: UIBridge, use_prep: bool, lang: str = "en") -> None:
+        self.bridge, self.use_prep, self.lang = bridge, use_prep, lang
+        self.gen = bridge.next_playback_gen()
+        self.t0 = time.monotonic()
+        self.first_audio_ms: float | None = None
+        self.used_provider = (bridge.cfg.voice_provider or "piper").strip().lower()
+        self._buf, self.started, self._enqueued = "", False, False
+        self._sent_q: queue.Queue[str | None] = queue.Queue()
+        self._prod = threading.Thread(target=self._run_consumer, name="tts-consumer", daemon=True)
+        self._prod.start()
+
+    def _cancelled(self) -> bool:
+        return self.bridge.is_playback_cancelled(self.gen)
+
+    def _play_piper_fallback(self, sent: str) -> None:
+        from assistant.voice.audio import play_pcm_stream, set_playback_stop_event
+        from assistant.voice.tts import synthesize_pcm
+        cfg = self.bridge.cfg
+        fb_cfg = replace(
+            cfg,
+            voice_provider="piper",
+            voice_single_voice=True,
+            voice_model=cfg.voice_fallback_model or cfg.en_voice_model,
+        )
+        spoken = self.bridge._prep_sentence(sent) if self.use_prep else sent
+        pcm, sr, _sw, ch = synthesize_pcm(spoken, fb_cfg)
+        if self._cancelled():
+            return
+        if self.first_audio_ms is None:
+            self.first_audio_ms = (time.monotonic() - self.t0) * 1000.0
+        set_playback_stop_event(self.bridge.stop_speaking_event)
+        try:
+            play_pcm_stream((pcm,), sample_rate=sr, channels=ch, lead_silence_ms=cfg.voice_lead_silence_ms)
+        finally:
+            set_playback_stop_event(None)
+
+    def _speak_one(self, sent: str) -> None:
+        from assistant.voice.audio import play_pcm_stream, set_playback_stop_event
+        from assistant.voice.tts import synthesize_pcm
+        prov = (self.bridge.cfg.voice_provider or "piper").strip().lower()
+        if prov == "edge" and not self.use_prep:
+            from assistant.voice.providers.edge_provider import stream_edge_to_pwcat
+            try:
+                fa = stream_edge_to_pwcat(sent, self.bridge.cfg, stop_check=self._cancelled)
+                if self.first_audio_ms is None and fa >= 0:
+                    self.first_audio_ms = (time.monotonic() - self.t0) * 1000.0
+                return
+            except Exception as exc:
+                print(f"[TTS error] edge-tts failed ({exc}); falling back to piper", file=sys.stderr, flush=True)
+                self.used_provider = "piper"
+                if not self._cancelled():
+                    self._play_piper_fallback(sent)
+                return
+        spoken = self.bridge._prep_sentence(sent) if self.use_prep else sent
+        pcm, sr, _sw, ch = synthesize_pcm(spoken, self.bridge.cfg)
+        if self._cancelled():
+            return
+        if self.first_audio_ms is None:
+            self.first_audio_ms = (time.monotonic() - self.t0) * 1000.0
+        set_playback_stop_event(self.bridge.stop_speaking_event)
+        try:
+            play_pcm_stream((pcm,), sample_rate=sr, channels=ch, lead_silence_ms=self.bridge.cfg.voice_lead_silence_ms)
+        finally:
+            set_playback_stop_event(None)
+
+    def _run_consumer(self) -> None:
+        while (sent := self._sent_q.get()) is not None:
+            if self._cancelled():
+                continue
+            try:
+                self._speak_one(sent)
+            except Exception as exc:
+                print(f"[TTS error] playback failed ({exc})", file=sys.stderr, flush=True)
+
+    def _enqueue(self, sent: str) -> None:
+        if not sent or self._cancelled():
+            return
+        if not self.started:
+            self.started = True
+            self.t0 = time.monotonic()
+            self.bridge.set_state("SPEAKING")
+        self._enqueued = True
+        self._sent_q.put(sent)
+
+    def feed(self, chunk: str) -> None:
+        if not chunk or self._cancelled():
+            return
+        self._buf += chunk
+        while (m := _SENT_BOUNDARY_RE.match(self._buf)) is not None:
+            sent = m.group(1).strip()
+            self._buf = self._buf[m.end():]
+            if sent:
+                self._enqueue(sent)
+        if len(self._buf) >= 60 and (cut := max(self._buf.rfind(", "), self._buf.rfind("; "))) >= 30:
+            clause = self._buf[:cut + 1].strip()
+            self._buf = self._buf[cut + 2:]
+            if clause:
+                self._enqueue(clause)
+
+    def finish(self) -> None:
+        tail = self._buf.strip(); self._buf = ""
+        if tail and not self._cancelled():
+            self._enqueue(tail)
+        self._sent_q.put(None)
+        self._prod.join(timeout=35)
+        if self._enqueued:
+            total_ms = int((time.monotonic() - self.t0) * 1000.0)
+            first_ms = int(self.first_audio_ms) if self.first_audio_ms is not None else total_ms
+            print(f"[TTS] lang={self.lang} provider={self.used_provider} first_audio={first_ms}ms total={total_ms}ms", flush=True)
+
+
+def _stream_buffered_impl(client: OllamaClient, msgs: list[dict[str, str]], think: bool, emit: EmitFn, on_stream_tok: Callable[[str], None] | None = None) -> tuple[Any, str]:
+    state, buf = "pending", []
+    def on_tok(chunk: str) -> None:
+        nonlocal state
+        if state == "stream":
+            if chunk:
+                emit("token", {"text": chunk})
+                if on_stream_tok is not None: on_stream_tok(chunk)
+            return
+        buf.append(chunk)
+        if state == "json" or not (s := (c := "".join(buf)).lstrip()): return
+        if s.startswith("```") or s.startswith("{"):
+            state = "json"
+        elif s in {"`", "``"}:
+            return
+        else:
+            state = "stream"; emit("token", {"text": c})
+            if on_stream_tok is not None: on_stream_tok(c)
+            buf.clear()
+    on_think = (lambda: emit("thinking", {"active": True})) if think else None
+    res = client.chat_stream(msgs, think=think, on_token=on_tok, on_thinking=on_think)
+    if think and res.ok and not res.content.strip():
+        emit("thinking", {"active": False, "notice": "Thinking budget hit — retrying direct answer"}); state, buf = "pending", []
+        res = client.chat_stream(msgs, think=False, on_token=on_tok)
+    return res, state
+
+
 class UIBridge:
     """Thread-safe state, confirmation Event bridge, memories, chat, and voice controller."""
     def __init__(self, cfg: Config, client: OllamaClient | None = None, confirm_timeout_s: float = 60.0) -> None:
@@ -55,8 +241,31 @@ class UIBridge:
         self.rec_wav: Path | None = None
         self.rec_lang, self.last_voice = "en", None
         self.session_id = self._initial_session_id()
+        self.playback_gen = 0
+        self.stop_speaking_event = threading.Event()
         self.scheduler = ReminderScheduler(cfg.memory_db_path, title="Aria Reminder")
         self.scheduler.start()
+
+    def next_playback_gen(self) -> int:
+        with self.lock:
+            self.playback_gen += 1
+            self.stop_speaking_event.clear()
+            return self.playback_gen
+
+    def is_playback_cancelled(self, gen: int) -> bool:
+        with self.lock:
+            return self.stop_speaking_event.is_set() or self.playback_gen != gen
+
+    def interrupt_speaking(self) -> dict[str, Any]:
+        from assistant.voice.audio import stop_active_playback
+        with self.lock:
+            self.playback_gen += 1
+            self.stop_speaking_event.set()
+            self.state = "LISTENING"
+        killed = stop_active_playback()
+        if (emit := getattr(self.tl, "emit", None)) is not None:
+            emit("state", {"state": "LISTENING"})
+        return {"ok": True, "state": "LISTENING", "interrupted": killed}
 
     def _initial_session_id(self) -> str:
         if self.cfg.memory_db_path.is_file():
@@ -200,6 +409,34 @@ class UIBridge:
         _cfg, reg, cli = build_runtime(config=self.cfg, confirm_cb=self.confirm, memory=memory)
         return reg, (self._client_override or cli)
 
+    def _stream_buffered(self, client: OllamaClient, msgs: list[dict[str, str]], think: bool, emit: EmitFn, on_stream_tok: Callable[[str], None] | None = None) -> tuple[Any, str]:
+        return _stream_buffered_impl(client, msgs, think, emit, on_stream_tok=on_stream_tok)
+
+    def _run_tool_and_reply(self, reg: Any, client: OllamaClient, call: tuple[str, dict[str, Any]], user_text: str, active_lang: str, emit: EmitFn, *, voice: bool = False) -> str:
+        name, args = call
+        self.set_state("EXECUTING"); emit("tool", {"tool": name, "name": name, "status": "running"})
+        tres = self._exec_tool(reg, name, args)
+        status = str(tres.get("status", "ok" if tres.get("ok") else "error"))
+        out = str(tres.get("result", "")).strip() if tres.get("ok") else f"[{status}] {tres.get('error') or 'failed'}"
+        emit("tool", {"tool": name, "name": name, "status": status, "output": out})
+        if voice and name in {"open_app", "open_url", "set_reminder", "cancel_reminder"}:
+            short = _short_voice_tool_reply(name, args, tres, active_lang)
+            emit("token", {"text": short})
+            return short
+        self.set_state("THINKING")
+        extra = ("\n\n" + _VOICE_REPLY_HINT if voice else "") + "\n\nRespond naturally in 1 short sentence confirming the tool outcome (or honestly explaining if it was denied/failed). Do NOT output JSON."
+        fmsgs = [
+            {"role": "system", "content": build_system_prompt(self.cfg) + extra},
+            {"role": "system", "content": _lang_rule(active_lang)},
+            {"role": "user", "content": f"User request: {user_text}\nTool `{name}` ({status}): {out}{_lang_inline_tag(active_lang)}"},
+        ]
+        fres = client.chat_stream(fmsgs, think=False, on_token=lambda ch: emit("token", {"text": ch}) if ch else None)
+        if fres.ok and fres.content.strip():
+            return fres.content.strip()
+        fallback = out if tres.get("ok") else f"Couldn't run {name}: {tres.get('error') or status}."
+        emit("token", {"text": fallback})
+        return fallback
+
     def run_chat(self, message: str, think_mode: str, emit: EmitFn, lang: str = "en") -> None:
         mode = think_mode if think_mode in {"auto", "on", "off"} else self.think_mode
         active_lang = _norm_lang(lang)
@@ -208,32 +445,22 @@ class UIBridge:
         self.tl.emit = emit
         try:
             reg, client = self._runtime(memory); self.set_state("THINKING")
+            explicit = _detect_explicit_app_request(message, self.cfg.desktop_apps)
+            if explicit is not None:
+                reply = self._run_tool_and_reply(reg, client, explicit, message, active_lang, emit, voice=False)
+                memory.add_chat_message(sid, "user", message); memory.add_chat_message(sid, "assistant", reply)
+                self._maybe_emit_hint(memory, message, emit)
+                return
             mems = memory.search_memories(message, limit=3)
             mem_blk = "\n\nRelevant memories:\n" + "\n".join(f"- [#{m['id']}] ({m['category']}) {m['content']}" for m in mems) if mems else ""
             kb_blk, kb_hits = self._kb_hits(message, reg)
             if kb_hits: emit("kb", {"hits": kb_hits})
             history = [{"role": m["role"], "content": m["content"]} for m in memory.recent_chat_messages(session_id=sid, limit=12)]
             msgs = [{"role": "system", "content": build_system_prompt(self.cfg) + mem_blk}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{message}{_lang_inline_tag(active_lang)}"}]
-            think, state, buf = should_think(message, mode), "pending", []
-            def on_tok(chunk: str) -> None:
-                nonlocal state
-                if state == "stream":
-                    if chunk: emit("token", {"text": chunk})
-                    return
-                buf.append(chunk)
-                if state == "json" or not (s := (c := "".join(buf)).lstrip()): return
-                state = "json" if s.startswith("{") else "stream"
-                if state == "stream": emit("token", {"text": c}); buf.clear()
-            res = client.chat_stream(msgs, think=think, on_token=on_tok, on_thinking=(lambda: emit("thinking", {"active": True})) if think else None)
-            if think and res.ok and not res.content.strip():
-                emit("thinking", {"active": False, "notice": "Thinking budget hit — retrying direct answer"}); state, buf = "pending", []
-                res = client.chat_stream(msgs, think=False, on_token=on_tok)
+            res, state = self._stream_buffered(client, msgs, should_think(message, mode), emit)
             if not res.ok: emit("error", {"message": res.error or "model request failed"})
             elif state != "stream" and (call := parse_tool_call(res.content)) is not None:
-                self.set_state("EXECUTING"); emit("tool", {"name": call[0], "status": "running"})
-                tres = self._exec_tool(reg, call[0], call[1])
-                out = str(tres.get("result", "")).strip() if tres.get("ok") else f"[{tres.get('status', 'error')}] {tres.get('error') or 'failed'}"
-                emit("tool", {"name": call[0], "status": tres.get("status", "ok"), "output": out}); reply = f"Ran tool {call[0]}."
+                reply = self._run_tool_and_reply(reg, client, call, message, active_lang, emit, voice=False)
                 memory.add_chat_message(sid, "user", message); memory.add_chat_message(sid, "assistant", reply)
                 self._maybe_emit_hint(memory, message, emit)
             else:
@@ -278,42 +505,10 @@ class UIBridge:
         )
         return res.content.strip() if res.ok and res.content.strip() else sentence
 
-    def _speak_sentences(self, reply: str, use_prep: bool) -> None:
-        from assistant.voice.audio import play_pcm_stream, split_sentences
-        from assistant.voice.tts import synthesize_pcm
-        sentences = split_sentences(reply)
-        if not sentences:
-            return
-        q: queue.Queue[tuple[bytes, int, int] | None] = queue.Queue(maxsize=2)
-        err_box: list[BaseException] = []
-
-        def _producer() -> None:
-            try:
-                for sent in sentences:
-                    spoken = self._prep_sentence(sent) if use_prep else sent
-                    pcm, sr, _sw, ch = synthesize_pcm(spoken, self.cfg)
-                    q.put((pcm, sr, ch))
-            except BaseException as exc:
-                err_box.append(exc)
-            finally:
-                q.put(None)
-
-        prod = threading.Thread(target=_producer, daemon=True)
-        prod.start()
-        try:
-            first = q.get()
-            if first is None:
-                if err_box: raise err_box[0]
-                return
-            pcm0, sr, ch = first
-            def _iter_pcm() -> Any:
-                yield pcm0
-                while (item := q.get()) is not None:
-                    yield item[0]
-            play_pcm_stream(_iter_pcm(), sample_rate=sr, channels=ch, lead_silence_ms=self.cfg.voice_lead_silence_ms)
-            if err_box: raise err_box[0]
-        finally:
-            prod.join(timeout=5)
+    def _speak_sentences(self, reply: str, use_prep: bool, lang: str = "en") -> None:
+        speaker = _LiveSpeaker(self, use_prep, lang=lang)
+        speaker.feed(reply)
+        speaker.finish()
 
     def stream_voice_stop(self, proc: subprocess.Popen[bytes], wav_path: Path, lang: str, emit: EmitFn) -> None:
         from assistant.voice.audio import _stop_process
@@ -341,28 +536,49 @@ class UIBridge:
             if not cleaned:
                 emit("error", {"message": "No speech detected."}); return
             emit("transcript", {"text": cleaned, "language": active_lang})
-            reg, client = self._runtime(memory); kb_blk, kb_hits = self._kb_hits(cleaned, reg)
-            if kb_hits: emit("kb", {"hits": kb_hits})
-            history = [{"role": m["role"], "content": m["content"]} for m in memory.recent_chat_messages(session_id=sid, limit=12)]
-            msgs = [{"role": "system", "content": build_system_prompt(self.cfg) + "\n\n" + _VOICE_REPLY_HINT}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{cleaned}{_lang_inline_tag(active_lang)}"}]
-            res = client.chat_stream(msgs, think=False, on_token=lambda ch: emit("token", {"text": ch}) if ch else None)
-            if not res.ok:
-                emit("error", {"message": res.error or "model request failed"}); return
-            reply = res.content.strip()
+            is_piper = (self.cfg.voice_provider or "piper").strip().lower() == "piper"
+            use_prep = is_piper and (active_lang in {"hi", "hinglish"} or (self.cfg.voice_single_voice and "hi" in (self.cfg.voice_model or "").lower()))
+            reg, client = self._runtime(memory)
+            live_speaker: _LiveSpeaker | None = None
+            explicit = _detect_explicit_app_request(cleaned, self.cfg.desktop_apps)
+            if explicit is not None:
+                reply = self._run_tool_and_reply(reg, client, explicit, cleaned, active_lang, emit, voice=True)
+            else:
+                kb_blk, kb_hits = self._kb_hits(cleaned, reg)
+                if kb_hits: emit("kb", {"hits": kb_hits})
+                history = [{"role": m["role"], "content": m["content"]} for m in memory.recent_chat_messages(session_id=sid, limit=12)]
+                msgs = [{"role": "system", "content": build_system_prompt(self.cfg) + "\n\n" + _VOICE_REPLY_HINT}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{cleaned}{_lang_inline_tag(active_lang)}"}]
+                live_speaker = _LiveSpeaker(self, use_prep, lang=active_lang)
+                res, state = self._stream_buffered(client, msgs, False, emit, on_stream_tok=live_speaker.feed)
+                if not res.ok:
+                    live_speaker.finish()
+                    emit("error", {"message": res.error or "model request failed"}); return
+                if state != "stream" and (call := parse_tool_call(res.content)) is not None:
+                    live_speaker.finish()
+                    live_speaker = None
+                    reply = self._run_tool_and_reply(reg, client, call, cleaned, active_lang, emit, voice=True)
+                else:
+                    reply = res.content.strip()
+                    if state != "stream" and reply:
+                        emit("token", {"text": reply})
+                        live_speaker.feed(reply)
             if reply:
                 memory.add_chat_message(sid, "user", cleaned); memory.add_chat_message(sid, "assistant", reply)
                 self._maybe_emit_hint(memory, cleaned, emit)
-                self.set_state("SPEAKING")
-                is_piper = (self.cfg.voice_provider or "piper").strip().lower() == "piper"
-                use_prep = is_piper and (active_lang in {"hi", "hinglish"} or (self.cfg.voice_single_voice and "hi" in (self.cfg.voice_model or "").lower()))
-                self._speak_sentences(reply, use_prep)
+                if live_speaker is not None:
+                    live_speaker.finish()
+                else:
+                    self._speak_sentences(reply, use_prep, lang=active_lang)
             self.last_voice = {"ts": time.time(), "transcript": cleaned, "reply": reply, "error": None}
         except Exception as exc:
             self.last_voice = {"ts": time.time(), "transcript": cleaned, "reply": reply, "error": str(exc)}
             emit("error", {"message": str(exc)})
         finally:
             wav_path.unlink(missing_ok=True)
-            memory.close(); self.set_state("IDLE"); self.tl.emit = None
+            memory.close()
+            if not (self.stop_speaking_event.is_set() and self.state == "LISTENING"):
+                self.set_state("IDLE")
+            self.tl.emit = None
             emit("done", {"reply": reply, "transcript": cleaned})
 
 class CompanionHTTPServer(ThreadingHTTPServer):
@@ -410,6 +626,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, bridge.save_memory(cat, content)); return
         if path == "/api/index": self._json(200, bridge.run_index(str(body.get("path") or "").strip())); return
         if path == "/api/voice/start": c, d = bridge.voice_start(str(body.get("lang") or body.get("language") or "en").lower()); self._json(c, d); return
+        if path == "/api/voice/interrupt": self._json(200, bridge.interrupt_speaking()); return
         if path == "/api/voice/stop":
             rec = bridge.take_recording()
             if rec is None: self._json(409, {"error": "Not currently recording."}); return

@@ -47,6 +47,7 @@ const presence = createPresence(stage, canvas);
 let thinkMode = "auto";
 let voiceLang = "en";
 let isListening = false;
+let currentState = "IDLE";
 let inFlightCount = 0;
 let activeConfirmId = null;
 let lastVoiceTs = 0;
@@ -83,6 +84,7 @@ function applyPresence(mode) {
 
 function setUIState(st) {
   const clean = st || "IDLE";
+  currentState = clean;
   statePill.dataset.state = clean;
   statePill.textContent = STATE_LABELS[clean] || clean;
   stage.dataset.state = clean;
@@ -600,6 +602,9 @@ reindexBtn.addEventListener("click", async () => {
 pttBtn.addEventListener("click", async () => {
   if (!isListening) {
     try {
+      if (currentState === "SPEAKING") {
+        await fetch("/api/voice/interrupt", { method: "POST", headers: headers(), body: JSON.stringify({}) }).catch(() => {});
+      }
       const lang = activeLang();
       const res = await fetch("/api/voice/start", { method: "POST", headers: headers(), body: JSON.stringify({ lang, language: lang }) });
       const data = await res.json();

@@ -309,6 +309,7 @@ class TestMilestone6(unittest.TestCase):
             with (
                 patch("assistant.voice.audio._stop_process"),
                 patch("assistant.voice.stt.transcribe_wav", return_value=("kya haal", "hi")),
+                patch("assistant.voice.providers.edge_provider.stream_edge_to_pwcat", return_value=12.0),
                 patch("assistant.voice.tts.synthesize_pcm", return_value=(b"\x01\x00" * 20, 24000, 2, 1)),
                 patch("assistant.voice.audio.play_pcm_stream", side_effect=lambda it, *a, **kw: list(it)),
                 patch.object(edge_server.bridge, "_prep_sentence") as mock_prep,
