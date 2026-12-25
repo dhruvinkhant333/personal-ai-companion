@@ -171,6 +171,15 @@ def register_default_tools(
         mid = _mem_id(a)
         return f"Deleted memory #{mid}." if get_mem().delete_memory(mid) else f"Memory #{mid} not found."
 
+    def preview_delete_lesson(a: dict[str, Any]) -> str:
+        lid = _mem_id(a)
+        row = get_mem().get_lesson(lid)
+        return f"Soft-delete lesson [#{lid}] ({row['topic_key']}): {row['lesson']}" if row is not None else f"Lesson #{lid} not found."
+
+    def delete_lesson(a: dict[str, Any]) -> str:
+        lid = _mem_id(a)
+        return f"Deleted lesson #{lid}." if get_mem().delete_lesson(lid) else f"Lesson #{lid} not found."
+
     def _kb_target(a: dict[str, Any]) -> Path:
         raw = str(a.get("path") or "").strip()
         p = Path(raw).expanduser() if raw else config.knowledge_roots[0]
@@ -260,6 +269,7 @@ def register_default_tools(
     registry.register("recall_memory", LEVEL_READ_ONLY, recall, "Search saved long-term memories.")
     registry.register("save_memory", LEVEL_CONFIRM_WRITE, save, "Save a long-term memory entry.", preview=preview_save)
     registry.register("delete_memory", LEVEL_CONFIRM_WRITE, delete, "Delete a long-term memory entry by ID.", preview=preview_delete)
+    registry.register("delete_lesson", LEVEL_CONFIRM_WRITE, delete_lesson, "Soft-delete a learned lesson (tombstone).", preview=preview_delete_lesson)
     registry.register("index_knowledge", LEVEL_CONFIRM_WRITE, index_kb, "Index approved folder into local FTS5 knowledge DB.", preview=preview_index)
     registry.register("search_knowledge", LEVEL_READ_ONLY, search_kb, "Search indexed local project knowledge.")
     registry.register("cloud_chat", LEVEL_CONFIRM_WRITE, run_cloud, "Send redacted prompt to configured cloud model.", preview=preview_cloud)

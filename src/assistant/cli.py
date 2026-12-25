@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, Callable
 
 from assistant.actions.tools import register_default_tools
 from assistant.config import Config, load_config
+from assistant.life.engine import LifeEngine
+from assistant.memory.learning import build_learning_context, consolidate_session
 from assistant.memory.store import MemoryStore
 from assistant.models.ollama_client import OllamaClient, OllamaResult
 from assistant.models.router import HybridRouter
@@ -90,6 +93,8 @@ HELP_TEXT = (
     "  /forget <id>            Delete a memory by ID (confirms)\n"
     "  /index [path]           Index approved folder into knowledge DB (confirms)\n"
     "  /kb <query>             Search indexed local project knowledge\n"
+    "  /life                   Show current ambient LifeEngine state\n"
+    "  /lessons                List learned lessons and recent episodes\n"
     "  /open <app_or_url>      Open allowlisted app or http/https URL (confirms)\n"
     "  /remind <min> <label>   Set a desktop reminder (confirms)\n"
     "  /reminders              List pending reminders\n"
@@ -195,10 +200,46 @@ def _handle_slash(
     if cmd in {"/quit", "/exit"}: return True, "Bye."
     if cmd == "/help": return False, HELP_TEXT
     if cmd == "/new":
+        old_id = session_state.get("id", "") if session_state is not None else ""
         new_id = memory.new_session_id() if memory is not None else MemoryStore.new_session_id()
         if session_state is not None:
             session_state["id"] = new_id
+        if old_id and cfg is not None and memory is not None:
+            db_path = cfg.memory_db_path
+            def _bg_reflect() -> None:
+                m = MemoryStore(db_path)
+                try:
+                    cli = OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=0.0)
+                    consolidate_session(m, cli, old_id)
+                except Exception:
+                    pass
+                finally:
+                    m.close()
+            threading.Thread(target=_bg_reflect, name="cli-reflect", daemon=True).start()
         return False, f"Started new chat session: {new_id}"
+    if cmd == "/life":
+        if cfg is None: return False, "Life state requires config."
+        snap = LifeEngine(cfg).snapshot("idle")
+        return False, (
+            f"LifeEngine [{snap['local_time']} · {snap['time_slot']}]\n"
+            f"  scene: {snap['scene_id']} | lighting: {snap['lighting']}\n"
+            f"  activity: {snap['activity']}\n"
+            f"  mood: {snap['mood']} | posture: {snap['posture']}"
+        )
+    if cmd == "/lessons":
+        if memory is None: return False, "Memory store unavailable."
+        lessons = memory.list_lessons(status="active", limit=30)
+        episodes = memory.recent_episodes(limit=5)
+        lines = []
+        if lessons:
+            lines.append("Active lessons:")
+            lines.extend(f"  [#{l['id']}] ({l['topic_key']}, {l['confidence']:.2f}) {l['lesson']}" for l in lessons)
+        else:
+            lines.append("No active lessons.")
+        if episodes:
+            lines.append("Recent episodes:")
+            lines.extend(f"  [{e['session_id']}] ({e['mood'] or 'neutral'}) {e['summary']}" for e in episodes)
+        return False, "\n".join(lines)
     if cmd in _SIMPLE_CMDS:
         tool, key = _SIMPLE_CMDS[cmd]
         return (False, f"Usage: {cmd} <{key}>") if key and not arg else (False, _format_tool_result(registry.execute(tool, {key: arg} if key else {})))
@@ -309,9 +350,13 @@ def _handle_chat(
     sid = session_id or memory.latest_session_id() or memory.new_session_id()
     mems = memory.search_memories(text, limit=3)
     mem_block = "\n\nRelevant memories:\n" + "\n".join(f"- [#{m['id']}] ({m['category']}) {m['content']}" for m in mems) if mems else ""
+    learn_block = build_learning_context(memory, text)
+    learn_part = f"\n\n{learn_block}" if learn_block else ""
+    life_note = LifeEngine(cfg).prompt_note("chatting") if cfg is not None else ""
+    life_part = f"\n\n{life_note}" if life_note else ""
     kb_block = _kb_ground(text, registry, cfg)
     extra_block = f"\n\n{extra_system}" if extra_system else ""
-    sys_msg = build_system_prompt(cfg) + extra_block + mem_block
+    sys_msg = build_system_prompt(cfg) + extra_block + mem_block + learn_part + life_part
     user_msg = f"{kb_block}{text}" if kb_block else text
     history = [{"role": m["role"], "content": m["content"]} for m in memory.recent_chat_messages(session_id=sid, limit=12)]
     messages = [{"role": "system", "content": sys_msg}, *history, {"role": "user", "content": user_msg}]

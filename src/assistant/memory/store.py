@@ -61,7 +61,74 @@ CREATE TABLE IF NOT EXISTS reminders (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_status_due ON reminders(status, due_at);
+CREATE TABLE IF NOT EXISTS episodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL UNIQUE,
+    summary TEXT NOT NULL,
+    mood TEXT NOT NULL DEFAULT '',
+    topics TEXT NOT NULL DEFAULT '',
+    last_message_id INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
+    summary, mood, topics, content='episodes', content_rowid='id'
+);
+CREATE TRIGGER IF NOT EXISTS episodes_ai AFTER INSERT ON episodes BEGIN
+    INSERT INTO episodes_fts(rowid, summary, mood, topics)
+    VALUES (new.id, new.summary, new.mood, new.topics);
+END;
+CREATE TRIGGER IF NOT EXISTS episodes_ad AFTER DELETE ON episodes BEGIN
+    INSERT INTO episodes_fts(episodes_fts, rowid, summary, mood, topics)
+    VALUES ('delete', old.id, old.summary, old.mood, old.topics);
+END;
+CREATE TRIGGER IF NOT EXISTS episodes_au AFTER UPDATE ON episodes BEGIN
+    INSERT INTO episodes_fts(episodes_fts, rowid, summary, mood, topics)
+    VALUES ('delete', old.id, old.summary, old.mood, old.topics);
+    INSERT INTO episodes_fts(rowid, summary, mood, topics)
+    VALUES (new.id, new.summary, new.mood, new.topics);
+END;
+CREATE TABLE IF NOT EXISTS lessons (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic_key TEXT NOT NULL,
+    when_tags TEXT NOT NULL DEFAULT '',
+    lesson TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 0.7,
+    status TEXT NOT NULL DEFAULT 'active',
+    superseded_by INTEGER NULL,
+    source_session_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lessons_topic_status ON lessons(topic_key, status);
+CREATE VIRTUAL TABLE IF NOT EXISTS lessons_fts USING fts5(
+    topic_key, when_tags, lesson, content='lessons', content_rowid='id'
+);
+CREATE TRIGGER IF NOT EXISTS lessons_ai AFTER INSERT ON lessons BEGIN
+    INSERT INTO lessons_fts(rowid, topic_key, when_tags, lesson)
+    VALUES (new.id, new.topic_key, new.when_tags, new.lesson);
+END;
+CREATE TRIGGER IF NOT EXISTS lessons_ad AFTER DELETE ON lessons BEGIN
+    INSERT INTO lessons_fts(lessons_fts, rowid, topic_key, when_tags, lesson)
+    VALUES ('delete', old.id, old.topic_key, old.when_tags, old.lesson);
+END;
+CREATE TRIGGER IF NOT EXISTS lessons_au AFTER UPDATE ON lessons BEGIN
+    INSERT INTO lessons_fts(lessons_fts, rowid, topic_key, when_tags, lesson)
+    VALUES ('delete', old.id, old.topic_key, old.when_tags, old.lesson);
+    INSERT INTO lessons_fts(rowid, topic_key, when_tags, lesson)
+    VALUES (new.id, new.topic_key, new.when_tags, new.lesson);
+END;
 """
+
+_TRIVIAL_QUERIES = frozenset({
+    "hi", "hii", "hiii", "hello", "hey", "heya", "yo", "sup",
+    "ok", "okay", "k", "kk", "yes", "no", "yep", "nope",
+    "thanks", "thank you", "thx", "ty", "bye", "namaste", "hmm", "hm",
+})
+_STOPWORDS = frozenset({
+    "a", "an", "the", "is", "are", "am", "was", "were", "be", "to", "of", "in",
+    "on", "at", "for", "and", "or", "but", "it", "this", "that", "me", "my", "i",
+    "you", "your", "do", "does", "did", "can", "hai", "ho", "ka", "ki", "ke",
+})
 
 
 def _utc_now() -> str:
@@ -103,10 +170,11 @@ class MemoryStore:
         if str(self.db_path) != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         if self._conn is None:
-            self._conn = sqlite3.connect(str(self.db_path))
+            self._conn = sqlite3.connect(str(self.db_path), timeout=5.0)
             self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(_SCHEMA_SQL)
         self._conn.commit()
 
@@ -274,6 +342,163 @@ class MemoryStore:
             conn.executemany("UPDATE reminders SET status = 'fired' WHERE id = ?", ids)
             conn.commit()
         return due
+
+    def get_episode(self, session_id: str) -> dict[str, Any] | None:
+        row = self._require_conn().execute(
+            "SELECT id, session_id, summary, mood, topics, last_message_id, created_at "
+            "FROM episodes WHERE session_id = ?",
+            (session_id.strip(),),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def upsert_episode(
+        self, session_id: str, summary: str, mood: str, topics: str | list[str], last_message_id: int
+    ) -> dict[str, Any]:
+        sid = session_id.strip()
+        clean_sum = " ".join(str(summary or "").split())
+        if not sid or not clean_sum:
+            raise ValueError("session_id and summary must not be empty.")
+        clean_mood = " ".join(str(mood or "").split())
+        clean_topics = ", ".join(str(t).strip() for t in topics if str(t).strip()) if isinstance(topics, list) else str(topics or "").strip()
+        created_at = _utc_now()
+        conn = self._require_conn()
+        with conn:
+            conn.execute(
+                "INSERT INTO episodes (session_id, summary, mood, topics, last_message_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(session_id) DO UPDATE SET "
+                "summary=excluded.summary, mood=excluded.mood, topics=excluded.topics, "
+                "last_message_id=excluded.last_message_id, created_at=excluded.created_at",
+                (sid, clean_sum, clean_mood, clean_topics, int(last_message_id), created_at),
+            )
+        ep = self.get_episode(sid)
+        assert ep is not None
+        return ep
+
+    def recent_episodes(self, limit: int = 5) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        rows = self._require_conn().execute(
+            "SELECT id, session_id, summary, mood, topics, last_message_id, created_at "
+            "FROM episodes ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    @staticmethod
+    def _norm_topic(topic_key: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "_", str(topic_key or "").strip().lower()).strip("_")
+
+    @staticmethod
+    def _norm_lesson_text(text: str) -> str:
+        return re.sub(r"\s+", " ", str(text or "").strip()).lower().rstrip(".,;!")
+
+    def get_lesson(self, lesson_id: int) -> dict[str, Any] | None:
+        row = self._require_conn().execute(
+            "SELECT id, topic_key, when_tags, lesson, confidence, status, superseded_by, "
+            "source_session_id, created_at, updated_at FROM lessons WHERE id = ?",
+            (lesson_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def upsert_lesson(
+        self, topic_key: str, when_tags: str, lesson: str, confidence: float, source_session_id: str = ""
+    ) -> dict[str, Any] | None:
+        norm_topic = self._norm_topic(topic_key)
+        clean_lesson = " ".join(str(lesson or "").split())
+        if not norm_topic or not clean_lesson:
+            return None
+        norm_text = self._norm_lesson_text(clean_lesson)
+        clean_tags = " ".join(str(when_tags or "").split())
+        conf = max(0.0, min(1.0, float(confidence)))
+        now = _utc_now()
+        conn = self._require_conn()
+        with conn:
+            deleted = conn.execute(
+                "SELECT topic_key, lesson FROM lessons WHERE status = 'deleted'"
+            ).fetchall()
+            for r in deleted:
+                if r["topic_key"] == norm_topic or self._norm_lesson_text(r["lesson"]) == norm_text:
+                    return None
+            active_rows = conn.execute(
+                "SELECT id, lesson FROM lessons WHERE topic_key = ? AND status = 'active' ORDER BY id DESC",
+                (norm_topic,),
+            ).fetchall()
+            for r in active_rows:
+                if self._norm_lesson_text(r["lesson"]) == norm_text:
+                    return self.get_lesson(int(r["id"]))
+            cur = conn.execute(
+                "INSERT INTO lessons (topic_key, when_tags, lesson, confidence, status, superseded_by, "
+                "source_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', NULL, ?, ?, ?)",
+                (norm_topic, clean_tags, clean_lesson, conf, source_session_id.strip(), now, now),
+            )
+            new_id = int(cur.lastrowid or 0)
+            if active_rows:
+                old_ids = [(new_id, now, int(r["id"])) for r in active_rows]
+                conn.executemany(
+                    "UPDATE lessons SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ?",
+                    old_ids,
+                )
+        return self.get_lesson(new_id)
+
+    def list_lessons(self, status: str = "active", limit: int = 30) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        where, params = ("WHERE status = ? ", (status, limit)) if status and status != "all" else ("", (limit,))
+        rows = self._require_conn().execute(
+            "SELECT id, topic_key, when_tags, lesson, confidence, status, superseded_by, "
+            f"source_session_id, created_at, updated_at FROM lessons {where}ORDER BY id DESC LIMIT ?",
+            params,
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_lesson(self, lesson_id: int) -> bool:
+        conn = self._require_conn()
+        with conn:
+            cur = conn.execute(
+                "UPDATE lessons SET status = 'deleted', updated_at = ? WHERE id = ? AND status != 'deleted'",
+                (_utc_now(), lesson_id),
+            )
+        return cur.rowcount > 0
+
+    def search_relevant_lessons(self, query_text: str, limit: int = 3) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        cleaned = re.sub(r"\s+", " ", str(query_text or "").strip()).lower().rstrip("!.?,")
+        if not cleaned or cleaned in _TRIVIAL_QUERIES:
+            return []
+        tokens = [
+            tok for tok in _TOKEN_RE.findall(cleaned)
+            if len(tok) >= 2 and tok not in _STOPWORDS and tok not in _TRIVIAL_QUERIES
+        ]
+        if sum(len(t) for t in tokens) < 3:
+            return []
+        fts_query = " OR ".join(f'"{tok}"' for tok in dict.fromkeys(tokens))
+        conn = self._require_conn()
+        rows = conn.execute(
+            "SELECT l.id, l.topic_key, l.when_tags, l.lesson, l.confidence, l.status, "
+            "l.superseded_by, l.source_session_id, l.created_at, l.updated_at, "
+            "bm25(lessons_fts) AS rank "
+            "FROM lessons_fts JOIN lessons l ON l.id = lessons_fts.rowid "
+            "WHERE lessons_fts MATCH ? AND l.status = 'active' "
+            "LIMIT ?",
+            (fts_query, max(limit * 4, 12)),
+        ).fetchall()
+        now_dt = datetime.now(timezone.utc)
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for r in rows:
+            item = dict(r)
+            bm_score = max(0.0, -float(item.pop("rank", 0.0)))
+            conf = max(0.0, min(1.0, float(item.get("confidence") or 0.0)))
+            try:
+                age_days = max(0.0, (now_dt - _parse_iso_utc(str(item["updated_at"]))).total_seconds() / 86400.0)
+            except ValueError:
+                age_days = 0.0
+            recency = 1.0 / (1.0 + age_days / 30.0)
+            score = (bm_score + 0.1) * recency * (0.6 + 0.4 * conf)
+            scored.append((score, item))
+        scored.sort(key=lambda pair: (pair[0], pair[1]["id"]), reverse=True)
+        return [item for _s, item in scored[:limit]]
 
     def add_turn(self, role: str, content: str) -> int:
         conn = self._require_conn()

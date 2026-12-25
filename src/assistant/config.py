@@ -16,6 +16,14 @@ DEFAULT_DESKTOP_APPS: dict[str, list[str]] = {
     "files": ["dolphin"],
     "calculator": ["kcalc", "gnome-calculator"],
 }
+DEFAULT_LIFE_ROUTINES: dict[str, dict[str, str]] = {
+    "early_morning": {"scene_id": "sunrise_desk", "lighting": "soft amber sunrise", "activity": "stretching and brewing quiet morning tea by the window", "mood": "calm, fresh", "posture": "relaxed_upright"},
+    "morning": {"scene_id": "bright_study", "lighting": "crisp daylight", "activity": "skimming notes and organizing the desk", "mood": "focused, bright", "posture": "seated_alert"},
+    "afternoon": {"scene_id": "warm_daylight", "lighting": "clear warm daylight", "activity": "reading articles and keeping things tidy nearby", "mood": "steady, attentive", "posture": "seated_relaxed"},
+    "evening": {"scene_id": "golden_hour", "lighting": "golden sunset glow", "activity": "winding down by the window with soft lo-fi vibes", "mood": "warm, mellow", "posture": "leaning_back"},
+    "night": {"scene_id": "cozy_lamp", "lighting": "warm desk lamp", "activity": "reading quietly under the desk lamp", "mood": "cozy, grounded", "posture": "seated_cozy"},
+    "late_night": {"scene_id": "midnight_glow", "lighting": "dim cyan-amber night glow", "activity": "resting quietly on standby with low ambient light", "mood": "quiet, gentle", "posture": "soft_rest"},
+}
 
 
 def _load_json_dict(path: Path) -> dict[str, Any]:
@@ -68,13 +76,18 @@ class Config:
     desktop_apps: dict[str, list[str]] = field(
         default_factory=lambda: {k: list(v) for k, v in DEFAULT_DESKTOP_APPS.items()}
     )
+    life_enabled: bool = True
+    life_idle_return_seconds: int = 120
+    life_routines: dict[str, dict[str, str]] = field(
+        default_factory=lambda: {k: dict(v) for k, v in DEFAULT_LIFE_ROUTINES.items()}
+    )
     knowledge_roots: tuple[Path, ...] = ()
     cloud_url: str = ""
     cloud_api_key: str = ""
     cloud_model: str = ""
 
     def _apply_json_settings(self) -> None:
-        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "desktop": {}}
+        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "desktop": {}, "life": {}}
         for path in (self.workspace_root / "companion.json", self.workspace_root / "data" / "companion.json"):
             data = _load_json_dict(path)
             for section in merged:
@@ -82,11 +95,33 @@ class Config:
                     if section == "desktop" and isinstance(data["desktop"].get("apps"), dict):
                         apps = merged["desktop"].setdefault("apps", {})
                         apps.update(data["desktop"]["apps"])
+                    elif section == "life":
+                        for lk, lv in data["life"].items():
+                            if lk == "routines" and isinstance(lv, dict):
+                                rmap = merged["life"].setdefault("routines", {})
+                                for slot, spec in lv.items():
+                                    if isinstance(spec, dict):
+                                        rmap.setdefault(slot, {}).update(spec)
+                            else:
+                                merged["life"][lk] = lv
                     else:
                         merged[section].update(data[section])
-        model_cfg, persona, voice, stt, ui, desktop = (
-            merged["model"], merged["persona"], merged["voice"], merged["stt"], merged["ui"], merged["desktop"]
+        model_cfg, persona, voice, stt, ui, desktop, life = (
+            merged["model"], merged["persona"], merged["voice"], merged["stt"], merged["ui"], merged["desktop"], merged["life"]
         )
+        if isinstance(life.get("enabled"), bool):
+            object.__setattr__(self, "life_enabled", life["enabled"])
+        if isinstance(life.get("idle_return_seconds"), int) and not isinstance(life.get("idle_return_seconds"), bool):
+            object.__setattr__(self, "life_idle_return_seconds", max(10, int(life["idle_return_seconds"])))
+        if isinstance(life.get("routines"), dict):
+            base_r = {k: dict(v) for k, v in DEFAULT_LIFE_ROUTINES.items()}
+            for slot, spec in life["routines"].items():
+                if isinstance(slot, str) and slot.strip() and isinstance(spec, dict):
+                    target = base_r.setdefault(slot.strip().lower(), {})
+                    for rk, rv in spec.items():
+                        if isinstance(rv, str) and rv.strip():
+                            target[rk] = rv.strip()
+            object.__setattr__(self, "life_routines", base_r)
         if isinstance(desktop.get("apps"), dict):
             cleaned_apps: dict[str, list[str]] = {}
             for app_key, bins in desktop["apps"].items():

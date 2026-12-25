@@ -38,5 +38,53 @@
       "files": ["dolphin"],
       "calculator": ["kcalc", "gnome-calculator"]
     }
+  },
+  "life": {
+    "enabled": true,
+    "idle_return_seconds": 120,
+    "routines": {
+      "early_morning": {
+        "scene_id": "sunrise_desk",
+        "lighting": "soft amber sunrise",
+        "activity": "stretching and brewing quiet morning tea by the window",
+        "mood": "calm, fresh",
+        "posture": "relaxed_upright"
+      },
+      "morning": {
+        "scene_id": "bright_study",
+        "lighting": "crisp daylight",
+        "activity": "skimming notes and organizing the desk",
+        "mood": "focused, bright",
+        "posture": "seated_alert"
+      },
+      "afternoon": {
+        "scene_id": "warm_daylight",
+        "lighting": "clear warm daylight",
+        "activity": "reading articles and keeping things tidy nearby",
+        "mood": "steady, attentive",
+        "posture": "seated_relaxed"
+      },
+      "evening": {
+        "scene_id": "golden_hour",
+        "lighting": "golden sunset glow",
+        "activity": "winding down by the window with soft lo-fi vibes",
+        "mood": "warm, mellow",
+        "posture": "leaning_back"
+      },
+      "night": {
+        "scene_id": "cozy_lamp",
+        "lighting": "warm desk lamp",
+        "activity": "reading quietly under the desk lamp",
+        "mood": "cozy, grounded",
+        "posture": "seated_cozy"
+      },
+      "late_night": {
+        "scene_id": "midnight_glow",
+        "lighting": "dim cyan-amber night glow",
+        "activity": "resting quietly on standby with low ambient light",
+        "mood": "quiet, gentle",
+        "posture": "soft_rest"
+      }
+    }
   }
 }

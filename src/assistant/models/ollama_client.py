@@ -61,17 +61,30 @@ class OllamaClient:
         return parsed.scheme in {"http", "https"} and host in _LOOPBACK_HOSTS
 
     def _build_payload(
-        self, messages: list[dict[str, str]], model: str, *, stream: bool, think: bool
+        self,
+        messages: list[dict[str, str]],
+        model: str,
+        *,
+        stream: bool,
+        think: bool,
+        response_format: dict[str, Any] | str | None = None,
+        temperature: float | None = None,
     ) -> dict[str, Any]:
         num_predict = max(self.num_predict, 2048) if think else self.num_predict
-        temp = 0.6 if think else (0.35 if self.temperature is None else self.temperature)
-        return {
+        if temperature is not None:
+            temp = float(temperature)
+        else:
+            temp = 0.6 if think else (0.35 if self.temperature is None else self.temperature)
+        payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "stream": stream,
             "think": bool(think),
             "options": {"num_ctx": self.num_ctx, "num_predict": num_predict, "temperature": temp},
         }
+        if response_format is not None:
+            payload["format"] = response_format
+        return payload
 
     def _build_request(self, payload: dict[str, Any]) -> Request:
         body = json.dumps(payload).encode("utf-8")
@@ -153,10 +166,15 @@ class OllamaClient:
         messages: list[dict[str, str]],
         model: str | None = None,
         think: bool = False,
+        response_format: dict[str, Any] | str | None = None,
+        temperature: float | None = None,
     ) -> OllamaResult:
         """Send a non-streaming chat request to the local Ollama endpoint."""
         m = model or self.model
-        payload = self._build_payload(messages, m, stream=False, think=think)
+        payload = self._build_payload(
+            messages, m, stream=False, think=think,
+            response_format=response_format, temperature=temperature,
+        )
         return self._execute(payload, m, self._post_chat)
 
     def chat_stream(

@@ -12,7 +12,9 @@ from urllib.parse import unquote, urlparse
 from assistant.actions.desktop import ReminderScheduler
 from assistant.cli import _PROJECT_CUES, _VOICE_REPLY_HINT, build_runtime, build_system_prompt, parse_tool_call, should_think
 from assistant.config import Config, load_config
+from assistant.life.engine import LifeEngine
 from assistant.memory.hints import detect_memory_candidate
+from assistant.memory.learning import build_learning_context, consolidate_session
 from assistant.memory.store import MemoryStore
 from assistant.models.ollama_client import OllamaClient
 
@@ -243,6 +245,7 @@ class UIBridge:
         self.session_id = self._initial_session_id()
         self.playback_gen = 0
         self.stop_speaking_event = threading.Event()
+        self.life = LifeEngine(cfg)
         self.scheduler = ReminderScheduler(cfg.memory_db_path, title="Aria Reminder")
         self.scheduler.start()
 
@@ -281,11 +284,74 @@ class UIBridge:
         with self.lock:
             return self.session_id
 
+    def _consolidate_async(self, session_id: str) -> None:
+        if not session_id:
+            return
+        db_path = self.cfg.memory_db_path
+        def _worker() -> None:
+            if not db_path.is_file():
+                return
+            mem = MemoryStore(db_path)
+            try:
+                cli = self._client_override or OllamaClient(
+                    self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
+                    self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+                )
+                consolidate_session(mem, cli, session_id)
+            except Exception as exc:
+                print(f"[learning] consolidation skipped: {exc}", file=sys.stderr, flush=True)
+            finally:
+                mem.close()
+        threading.Thread(target=_worker, name="session-reflect", daemon=True).start()
+
     def new_session(self) -> dict[str, Any]:
         sid = MemoryStore.new_session_id()
         with self.lock:
+            old_sid = self.session_id
             self.session_id = sid
+        self._consolidate_async(old_sid)
         return {"ok": True, "session_id": sid}
+
+    def get_learning(self) -> dict[str, Any]:
+        if not self.cfg.memory_db_path.is_file():
+            return {"episodes": [], "lessons": []}
+        memory = MemoryStore(self.cfg.memory_db_path)
+        try:
+            return {
+                "episodes": memory.recent_episodes(limit=10),
+                "lessons": memory.list_lessons(status="active", limit=30),
+            }
+        finally:
+            memory.close()
+
+    def reflect_current_session(self) -> dict[str, Any]:
+        sid = self._current_session_id()
+        if not self.cfg.memory_db_path.is_file():
+            return {"status": "skipped", "reason": "no_history"}
+        memory = MemoryStore(self.cfg.memory_db_path)
+        try:
+            cli = self._client_override or OllamaClient(
+                self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
+                self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+            )
+            return consolidate_session(memory, cli, sid)
+        finally:
+            memory.close()
+
+    def delete_lesson(self, lesson_id: int) -> dict[str, Any]:
+        memory = MemoryStore(self.cfg.memory_db_path)
+        try:
+            reg, _cli = self._runtime(memory)
+            self.set_state("EXECUTING")
+            return self._exec_tool(reg, "delete_lesson", {"id": lesson_id})
+        finally:
+            memory.close()
+            self.set_state("IDLE")
+
+    def life_snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            st = self.state
+        return self.life.snapshot(st.lower())
 
     def get_history(self, limit: int = 24) -> dict[str, Any]:
         sid = self._current_session_id()
@@ -392,6 +458,7 @@ class UIBridge:
         return {
             "model": self.cfg.model, "think_mode": tm, "state": st, "kb_count": self.kb_count(),
             "reminder_count": len(self.list_reminders()),
+            "life": self.life.snapshot(st.lower()),
             "pending": pub_p, "pending_confirmation": pub_p, "has_avatar": self.avatar_file() is not None, "last_voice": lv,
             "persona": {"name": self.cfg.persona_name, "user_name": self.cfg.persona_user_name, "gender": self.cfg.persona_gender},
             "voice": {"ready": rec_ok and play_ok and stt_ok and tts_ok, "pw_record": rec_ok, "pw_play": play_ok, "stt": stt_ok, "tts": tts_ok, "provider": self.cfg.voice_provider, "model": self.cfg.voice_model, "single_voice": self.cfg.voice_single_voice, "length_scale": self.cfg.voice_length_scale, "rate": rate_str},
@@ -453,10 +520,14 @@ class UIBridge:
                 return
             mems = memory.search_memories(message, limit=3)
             mem_blk = "\n\nRelevant memories:\n" + "\n".join(f"- [#{m['id']}] ({m['category']}) {m['content']}" for m in mems) if mems else ""
+            learn_blk = build_learning_context(memory, message)
+            learn_part = f"\n\n{learn_blk}" if learn_blk else ""
+            life_note = self.life.prompt_note("chatting")
+            life_part = f"\n\n{life_note}" if life_note else ""
             kb_blk, kb_hits = self._kb_hits(message, reg)
             if kb_hits: emit("kb", {"hits": kb_hits})
             history = [{"role": m["role"], "content": m["content"]} for m in memory.recent_chat_messages(session_id=sid, limit=12)]
-            msgs = [{"role": "system", "content": build_system_prompt(self.cfg) + mem_blk}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{message}{_lang_inline_tag(active_lang)}"}]
+            msgs = [{"role": "system", "content": build_system_prompt(self.cfg) + mem_blk + learn_part + life_part}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{message}{_lang_inline_tag(active_lang)}"}]
             res, state = self._stream_buffered(client, msgs, should_think(message, mode), emit)
             if not res.ok: emit("error", {"message": res.error or "model request failed"})
             elif state != "stream" and (call := parse_tool_call(res.content)) is not None:
@@ -546,8 +617,12 @@ class UIBridge:
             else:
                 kb_blk, kb_hits = self._kb_hits(cleaned, reg)
                 if kb_hits: emit("kb", {"hits": kb_hits})
+                learn_blk = build_learning_context(memory, cleaned)
+                learn_part = f"\n\n{learn_blk}" if learn_blk else ""
+                life_note = self.life.prompt_note("voice")
+                life_part = f"\n\n{life_note}" if life_note else ""
                 history = [{"role": m["role"], "content": m["content"]} for m in memory.recent_chat_messages(session_id=sid, limit=12)]
-                msgs = [{"role": "system", "content": build_system_prompt(self.cfg) + "\n\n" + _VOICE_REPLY_HINT}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{cleaned}{_lang_inline_tag(active_lang)}"}]
+                msgs = [{"role": "system", "content": build_system_prompt(self.cfg) + "\n\n" + _VOICE_REPLY_HINT + learn_part + life_part}, *history, {"role": "system", "content": _lang_rule(active_lang)}, {"role": "user", "content": f"{kb_blk}{cleaned}{_lang_inline_tag(active_lang)}"}]
                 live_speaker = _LiveSpeaker(self, use_prep, lang=active_lang)
                 res, state = self._stream_buffered(client, msgs, False, emit, on_stream_tok=live_speaker.feed)
                 if not res.ok:
@@ -601,6 +676,8 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/history": self._json(200, bridge.get_history()); return
         if path == "/api/memories": self._json(200, {"memories": bridge.list_memories()}); return
         if path == "/api/reminders": self._json(200, {"reminders": bridge.list_reminders()}); return
+        if path == "/api/life": self._json(200, bridge.life_snapshot()); return
+        if path == "/api/learning": self._json(200, bridge.get_learning()); return
         if path == "/api/avatar":
             av = bridge.avatar_file()
             if av is None: self._json(404, {"error": "No avatar found."}); return
@@ -620,6 +697,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError): self._json(400, {"error": "Invalid JSON."}); return
         if path == "/api/confirm": ok = bridge.resolve_confirm(str(body.get("id") or ""), bool(body.get("approved"))); self._json(200 if ok else 404, {"ok": ok}); return
         if path == "/api/session/new": self._json(200, bridge.new_session()); return
+        if path == "/api/learn/reflect": self._json(200, bridge.reflect_current_session()); return
         if path == "/api/memories":
             cat, content = str(body.get("category") or "").strip(), str(body.get("content") or "").strip()
             if not cat or not content: self._json(400, {"error": "Category and content are required."}); return
@@ -653,6 +731,11 @@ class _Handler(BaseHTTPRequestHandler):
             try: mem_id = int(raw_id)
             except ValueError: self._json(400, {"error": "Memory id must be an integer."}); return
             self._json(200, bridge.delete_memory(mem_id)); return
+        if path.startswith("/api/learning/lessons/"):
+            raw_id = path[len("/api/learning/lessons/"):].strip()
+            try: lid = int(raw_id)
+            except ValueError: self._json(400, {"error": "Lesson id must be an integer."}); return
+            self._json(200, bridge.delete_lesson(lid)); return
         self._json(404, {"error": "Not found."})
 
 def create_server(cfg: Config | None = None, host: str = "127.0.0.1", port: int | None = None, client: OllamaClient | None = None) -> CompanionHTTPServer:
