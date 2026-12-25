@@ -16,6 +16,16 @@ ALLOWED_LEVELS = {LEVEL_READ_ONLY, LEVEL_CONFIRM_WRITE}
 _SENSITIVE_EXACT = frozenset(
     {".ssh", ".gnupg", ".env", "id_rsa", "id_ed25519", ".aws", ".netrc"}
 )
+_AUDIT_SECRET_KEYS = frozenset(
+    {"api_key", "cloud_api_key", "authorization", "password", "secret", "token"}
+)
+
+
+def _sanitize_audit_args(args: dict[str, Any]) -> dict[str, Any]:
+    return {
+        k: ("[REDACTED]" if str(k).lower() in _AUDIT_SECRET_KEYS else v)
+        for k, v in args.items()
+    }
 
 
 def is_sensitive_path(path: str | Path) -> bool:
@@ -101,7 +111,7 @@ class PermissionRegistry:
         self.audit_log.parent.mkdir(parents=True, exist_ok=True)
         entry = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "tool": tool, "level": level, "args": args,
+            "tool": tool, "level": level, "args": _sanitize_audit_args(args),
             "decision": decision, "outcome": outcome, "detail": detail,
         }
         with self.audit_log.open("a", encoding="utf-8") as fh:

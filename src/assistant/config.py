@@ -30,6 +30,9 @@ class Config:
     en_voice_model: str = "en_US-lessac-medium.onnx"
     hi_voice_model: str = "hi_IN-priyamvada-medium.onnx"
     knowledge_roots: tuple[Path, ...] = ()
+    cloud_url: str = ""
+    cloud_api_key: str = ""
+    cloud_model: str = ""
 
     def __post_init__(self) -> None:
         if not self.whisper_model:
@@ -55,6 +58,13 @@ class Config:
             else:
                 roots = (self.workspace_root.resolve(strict=False),)
             object.__setattr__(self, "knowledge_roots", roots)
+        for attr, env_name in (
+            ("cloud_url", "COMPANION_CLOUD_URL"),
+            ("cloud_api_key", "COMPANION_CLOUD_API_KEY"),
+            ("cloud_model", "COMPANION_CLOUD_MODEL"),
+        ):
+            if not getattr(self, attr):
+                object.__setattr__(self, attr, os.environ.get(env_name, "").strip())
 
     @property
     def allowed_root(self) -> Path:

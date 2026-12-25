@@ -200,6 +200,59 @@ def register_default_tools(
             for h in hits
         )
 
+    def _cloud_payload(a: dict[str, Any]) -> tuple[str, str, str, str, int]:
+        from assistant.models.router import redact_secrets, validate_cloud_url
+        try:
+            host = validate_cloud_url(config.cloud_url)
+        except ValueError as exc:
+            raise PermissionError(str(exc)) from exc
+        model = str(a.get("model") or config.cloud_model).strip()
+        red_prompt, np = redact_secrets(str(a.get("prompt") or ""))
+        red_ctx, nc = redact_secrets(str(a.get("context") or ""))
+        redactions = max(int(a.get("redactions") or 0), np + nc)
+        return host, model, red_prompt, red_ctx, redactions
+
+    def preview_cloud(a: dict[str, Any]) -> str:
+        from assistant.models.router import format_cloud_preview
+        host, model, red_prompt, red_ctx, redactions = _cloud_payload(a)
+        shown = f"{red_ctx}\n{red_prompt}".strip() if red_ctx else red_prompt
+        return format_cloud_preview(host, model, shown, redactions)
+
+    def run_cloud(a: dict[str, Any]) -> str:
+        from assistant.models.router import CloudClient
+        _host, model, red_prompt, red_ctx, _n = _cloud_payload(a)
+        msgs = ([{"role": "system", "content": red_ctx}] if red_ctx else []) + [{"role": "user", "content": red_prompt}]
+        res = CloudClient(config.cloud_url, config.cloud_api_key, model).chat(msgs, model=model)
+        if not res.ok:
+            raise RuntimeError(res.error or "cloud error")
+        return res.content
+
+    def preview_handoff(a: dict[str, Any]) -> str:
+        from assistant.models.router import redact_secrets
+        task, n = redact_secrets(str(a.get("task") or "").strip() or "General handoff")
+        rel = _rel(config.context_pack, registry.allowed_root)
+        return f"Write redacted handoff pack to '{rel}' | Task: {task[:100]} | redacted: {n}"
+
+    def run_handoff(a: dict[str, Any]) -> str:
+        from assistant.models.router import redact_secrets
+        target = registry.safe_path(config.context_pack)
+        rel = _rel(target, registry.allowed_root)
+        task = str(a.get("task") or "").strip() or "General handoff"
+        git_info = _git_status(registry.allowed_root)
+        kb_info = search_kb({"query": task, "limit": 6}) if config.knowledge_db_path.is_file() else "(knowledge.db not indexed yet)"
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        raw_body = (
+            f"# Antigravity Handoff Pack\n\n- **Generated (UTC):** {ts}\n- **Task:** {task}\n\n"
+            f"## Git Status\n\n```text\n{git_info}\n```\n\n"
+            f"## Relevant Knowledge Hits\n\n{kb_info}\n\n"
+            f"## Suggested Next Step\n\nRun Antigravity (`agy`) with this pack as context.\n"
+        )
+        body, n = redact_secrets(raw_body)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        raw = body.encode("utf-8")
+        target.write_bytes(raw)
+        return f"Wrote redacted handoff pack '{rel}' ({len(raw)} bytes, redacted: {n}).\nNext: agy \"Read {rel} and execute the task described inside.\""
+
     registry.register("system_status", LEVEL_READ_ONLY, lambda _a: _system_status(config), "Report RAM, disk, and GPU status.")
     registry.register("git_status", LEVEL_READ_ONLY, lambda _a: _git_status(registry.allowed_root), "Report git branch, status, and diff stat.")
     registry.register("find_files", LEVEL_READ_ONLY, lambda a: _find_files(registry, a), "Search filenames and small UTF-8 text files.")
@@ -209,3 +262,5 @@ def register_default_tools(
     registry.register("delete_memory", LEVEL_CONFIRM_WRITE, delete, "Delete a long-term memory entry by ID.", preview=preview_delete)
     registry.register("index_knowledge", LEVEL_CONFIRM_WRITE, index_kb, "Index approved folder into local FTS5 knowledge DB.", preview=preview_index)
     registry.register("search_knowledge", LEVEL_READ_ONLY, search_kb, "Search indexed local project knowledge.")
+    registry.register("cloud_chat", LEVEL_CONFIRM_WRITE, run_cloud, "Send redacted prompt to configured cloud model.", preview=preview_cloud)
+    registry.register("create_handoff_pack", LEVEL_CONFIRM_WRITE, run_handoff, "Write redacted data/context_pack.md for Antigravity handoff.", preview=preview_handoff)

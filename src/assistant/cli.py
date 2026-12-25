@@ -9,6 +9,7 @@ from assistant.actions.tools import register_default_tools
 from assistant.config import Config, load_config
 from assistant.memory.store import MemoryStore
 from assistant.models.ollama_client import OllamaClient, OllamaResult
+from assistant.models.router import HybridRouter
 from assistant.permissions.registry import PermissionRegistry
 
 ConfirmFn = Callable[[str], bool]
@@ -51,6 +52,9 @@ HELP_TEXT = (
     "  /forget <id>            Delete a memory by ID (confirms)\n"
     "  /index [path]           Index approved folder into knowledge DB (confirms)\n"
     "  /kb <query>             Search indexed local project knowledge\n"
+    "  /route                  Show 3-slot routing status (local, cloud, handoff)\n"
+    "  /cloud <prompt>         Send redacted prompt to cloud slot (confirms)\n"
+    "  /handoff <task>         Write redacted data/context_pack.md for agy (confirms)\n"
     "  /think [auto|on|off|q]  Set thinking mode or run a one-off deep prompt\n"
     "  /audit                  Show the last 15 audit log entries\n"
     "  /voice                  Show voice tools and model status\n"
@@ -132,6 +136,7 @@ def _handle_slash(
     chat_fn: Callable[[str], str] | None = None,
     think_state: dict[str, str] | None = None,
     deep_chat_fn: Callable[[str], str] | None = None,
+    router: HybridRouter | None = None,
 ) -> tuple[bool, str]:
     parts = line.split(None, 1)
     cmd, arg = parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
@@ -154,6 +159,14 @@ def _handle_slash(
         return False, _format_tool_result(registry.execute("delete_memory", {"id": mid}))
     if cmd == "/index":
         return False, _format_tool_result(registry.execute("index_knowledge", {"path": arg} if arg else {}))
+    if cmd in {"/route", "/cloud", "/handoff"}:
+        active_router = router
+        if active_router is None:
+            if cfg is None: return False, "Routing commands require config."
+            active_router = HybridRouter(cfg, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s), registry)
+        if cmd == "/route": return False, active_router.route_status()
+        if cmd == "/cloud": return (False, "Usage: /cloud <prompt>") if not arg else (False, active_router.cloud(arg))
+        return (False, "Usage: /handoff <task>") if not arg else (False, active_router.handoff(arg))
     if cmd == "/think":
         state = think_state if think_state is not None else {"mode": "auto"}
         if not arg:
@@ -260,6 +273,7 @@ def main(config: Config | None = None, confirm_cb: ConfirmFn | None = None) -> i
     think_state = {"mode": "auto"}
     try:
         cfg, registry, client = build_runtime(config=cfg, confirm_cb=confirm_cb, memory=memory)
+        router = HybridRouter(cfg, client, registry)
         chat_fn = lambda t: _handle_chat(t, memory, registry, client, think=should_think(t, think_state["mode"]), cfg=cfg)
         deep_chat_fn = lambda t: _handle_chat(t, memory, registry, client, think=True, cfg=cfg)
         voice_chat_fn = lambda t: _handle_chat(t, memory, registry, client, extra_system=_VOICE_REPLY_HINT, think=False, cfg=cfg)
@@ -269,7 +283,7 @@ def main(config: Config | None = None, confirm_cb: ConfirmFn | None = None) -> i
             except (EOFError, KeyboardInterrupt): print("\nBye."); return 0
             if not line: continue
             if line.startswith("/"):
-                should_exit, output = _handle_slash(line, registry, memory, cfg=cfg, chat_fn=voice_chat_fn, think_state=think_state, deep_chat_fn=deep_chat_fn)
+                should_exit, output = _handle_slash(line, registry, memory, cfg=cfg, chat_fn=voice_chat_fn, think_state=think_state, deep_chat_fn=deep_chat_fn, router=router)
                 if output: print(output)
                 if should_exit: return 0
             else: chat_fn(line)
