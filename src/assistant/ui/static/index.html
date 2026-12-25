@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en" data-theme="midnight">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="companion-token" content="__COMPANION_TOKEN__" />
+  <title>Personal AI Companion</title>
+  <link rel="stylesheet" href="/static/tokens.css" />
+  <link rel="stylesheet" href="/static/layout.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-name">Personal AI Companion</span>
+        <span id="state-pill" class="status-pill" data-state="IDLE">Ready</span>
+      </div>
+      <div class="topbar-right">
+        <span id="model-chip" class="meta-chip mono">—</span>
+        <span id="kb-chip" class="meta-chip mono">KB 0</span>
+        <div class="pill-group" role="group" aria-label="Theme">
+          <button type="button" class="mini-seg active" data-theme-btn="midnight">Midnight</button>
+          <button type="button" class="mini-seg" data-theme-btn="warm">Warm</button>
+        </div>
+        <button type="button" id="reindex-btn" class="ghost-btn">Re-index</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="presence-rail" aria-label="Companion presence and memory">
+        <div class="presence-stage" id="presence-stage" data-state="IDLE">
+          <div class="aura-ring" aria-hidden="true"></div>
+          <canvas id="robot-canvas" aria-label="Holographic energy core"></canvas>
+          <div id="portrait-frame" class="portrait-frame hidden" aria-hidden="true">
+            <img id="portrait-img" alt="Companion portrait" />
+          </div>
+          <div id="mode-toggle" class="mode-toggle hidden" role="group" aria-label="Presence mode">
+            <button type="button" class="mini-seg active" data-presence="orb">Orb</button>
+            <button type="button" class="mini-seg" data-presence="portrait">Portrait</button>
+          </div>
+        </div>
+
+        <section class="memory-panel" aria-label="Saved memories">
+          <div class="panel-head">
+            <span class="panel-title">Memory</span>
+            <button type="button" id="mem-refresh" class="icon-btn" title="Refresh memories" aria-label="Refresh memories">↻</button>
+          </div>
+          <div id="memory-list" class="memory-list">
+            <div class="memory-empty">No saved memories yet.</div>
+          </div>
+        </section>
+
+        <section class="session-card" aria-label="Voice and session info">
+          <div class="session-row">
+            <span class="session-label">Voice engine</span>
+            <span id="voice-engine" class="session-value mono">piper</span>
+          </div>
+          <div class="session-row">
+            <span class="session-label">Active voice</span>
+            <span id="voice-model" class="session-value mono">—</span>
+          </div>
+          <div class="session-row">
+            <span class="session-label">Stage</span>
+            <span id="stage-info" class="session-value mono">orb · 1.0x</span>
+          </div>
+        </section>
+      </aside>
+
+      <section class="chat-workspace" aria-label="Conversation">
+        <div id="chat-feed" class="chat-feed" role="log" aria-live="polite">
+          <div class="welcome-card">
+            <p class="welcome-title">Ready when you are.</p>
+            <p class="welcome-sub">Local-first chat, grounded project search, memory recall, and push-to-talk voice — all running on your machine.</p>
+          </div>
+        </div>
+
+        <div id="confirm-card" class="approval-card hidden" role="alertdialog" aria-labelledby="confirm-title">
+          <div class="approval-head">
+            <div>
+              <div id="confirm-title" class="approval-title">Approval needed</div>
+              <div id="confirm-tool" class="approval-tool mono">confirm_write</div>
+            </div>
+            <div class="approval-actions">
+              <button type="button" id="confirm-deny" class="ghost-btn">Deny</button>
+              <button type="button" id="confirm-approve" class="approve-btn">Approve</button>
+            </div>
+          </div>
+          <pre id="confirm-preview" class="approval-preview mono"></pre>
+        </div>
+
+        <form id="chat-form" class="composer-wrap" autocomplete="off">
+          <div class="command-pill">
+            <textarea id="chat-input" rows="1" placeholder="Ask anything or use voice..."></textarea>
+            <div class="pill-controls">
+              <div class="inline-controls">
+                <div class="pill-group" role="group" aria-label="Think mode">
+                  <button type="button" class="mini-seg active" data-think="auto">Auto</button>
+                  <button type="button" class="mini-seg" data-think="on">On</button>
+                  <button type="button" class="mini-seg" data-think="off">Off</button>
+                </div>
+                <div class="pill-group" role="group" aria-label="Voice language">
+                  <button type="button" class="mini-seg active" data-lang="en">EN</button>
+                  <button type="button" class="mini-seg" data-lang="hinglish">Hinglish</button>
+                </div>
+              </div>
+              <div class="action-controls">
+                <span id="voice-status" class="voice-hint mono" title="Voice status"></span>
+                <button type="button" id="ptt-btn" class="mic-btn" aria-pressed="false" title="Push to talk" aria-label="Push to talk">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+                    <path d="M5 11a7 7 0 0 0 14 0"></path>
+                    <line x1="12" y1="18" x2="12" y2="21"></line>
+                  </svg>
+                </button>
+                <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">Send</button>
+              </div>
+            </div>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

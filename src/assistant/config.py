@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-DEFAULT_HINGLISH_PROMPT = (
-    "Casual Hinglish conversation mixing English and Hindi words like "
-    "kya, hai, bhai, yaar, samajh, padhai, kar raha hu."
-)
+DEFAULT_HINGLISH_PROMPT = "Casual Hinglish conversation in English and Hindi."
+
+
+def _load_json_dict(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
 
 
 @dataclass(frozen=True)
@@ -26,15 +35,74 @@ class Config:
     timeout_s: int = 120
     whisper_model: str = ""
     whisper_beam_size: int = 1
+    whisper_condition_on_previous_text: bool = False
+    whisper_repetition_penalty: float = 1.15
+    whisper_no_repeat_ngram_size: int = 2
     whisper_initial_prompt: str = DEFAULT_HINGLISH_PROMPT
+    voice_provider: str = "piper"
+    voice_single_voice: bool = False
+    voice_model: str = "hi_IN-priyamvada-medium.onnx"
+    voice_fallback_provider: str = "piper"
+    voice_fallback_model: str = "en_US-lessac-medium.onnx"
+    voice_rate: str = "+4%"
+    voice_length_scale: float = 1.0
+    voice_lead_silence_ms: int = 300
+    voice_max_pause_ms: int = 110
     en_voice_model: str = "en_US-lessac-medium.onnx"
     hi_voice_model: str = "hi_IN-priyamvada-medium.onnx"
+    ui_theme: str = "midnight"
+    ui_layout: str = "split"
+    ui_presence: str = "orb"
     knowledge_roots: tuple[Path, ...] = ()
     cloud_url: str = ""
     cloud_api_key: str = ""
     cloud_model: str = ""
 
+    def _apply_json_settings(self) -> None:
+        merged: dict[str, dict[str, Any]] = {"voice": {}, "stt": {}, "ui": {}}
+        for path in (self.workspace_root / "companion.json", self.workspace_root / "data" / "companion.json"):
+            data = _load_json_dict(path)
+            for section in merged:
+                if isinstance(data.get(section), dict):
+                    merged[section].update(data[section])
+        voice, stt, ui = merged["voice"], merged["stt"], merged["ui"]
+        if isinstance(voice.get("provider"), str) and voice["provider"].strip():
+            object.__setattr__(self, "voice_provider", voice["provider"].strip().lower())
+        if isinstance(voice.get("single_voice"), bool):
+            object.__setattr__(self, "voice_single_voice", voice["single_voice"])
+        if isinstance(voice.get("model"), str) and voice["model"].strip():
+            vm = voice["model"].strip()
+            object.__setattr__(self, "voice_model", vm)
+            if "hi" in vm.lower():
+                object.__setattr__(self, "hi_voice_model", vm)
+        if isinstance(voice.get("fallback_provider"), str) and voice["fallback_provider"].strip():
+            object.__setattr__(self, "voice_fallback_provider", voice["fallback_provider"].strip().lower())
+        if isinstance(voice.get("rate"), str) and voice["rate"].strip():
+            object.__setattr__(self, "voice_rate", voice["rate"].strip())
+        if isinstance(voice.get("fallback_model"), str) and voice["fallback_model"].strip():
+            fm = voice["fallback_model"].strip()
+            object.__setattr__(self, "voice_fallback_model", fm)
+            object.__setattr__(self, "en_voice_model", fm)
+        if isinstance(voice.get("length_scale"), (int, float)) and not isinstance(voice.get("length_scale"), bool):
+            object.__setattr__(self, "voice_length_scale", float(voice["length_scale"]))
+        if isinstance(voice.get("lead_silence_ms"), int) and not isinstance(voice.get("lead_silence_ms"), bool):
+            object.__setattr__(self, "voice_lead_silence_ms", int(voice["lead_silence_ms"]))
+        if isinstance(voice.get("max_pause_ms"), int) and not isinstance(voice.get("max_pause_ms"), bool):
+            object.__setattr__(self, "voice_max_pause_ms", int(voice["max_pause_ms"]))
+        if isinstance(stt.get("beam_size"), int) and not isinstance(stt.get("beam_size"), bool):
+            object.__setattr__(self, "whisper_beam_size", int(stt["beam_size"]))
+        if isinstance(stt.get("condition_on_previous_text"), bool):
+            object.__setattr__(self, "whisper_condition_on_previous_text", stt["condition_on_previous_text"])
+        if isinstance(stt.get("repetition_penalty"), (int, float)) and not isinstance(stt.get("repetition_penalty"), bool):
+            object.__setattr__(self, "whisper_repetition_penalty", float(stt["repetition_penalty"]))
+        if isinstance(stt.get("no_repeat_ngram_size"), int) and not isinstance(stt.get("no_repeat_ngram_size"), bool):
+            object.__setattr__(self, "whisper_no_repeat_ngram_size", int(stt["no_repeat_ngram_size"]))
+        for key, attr in (("theme", "ui_theme"), ("layout", "ui_layout"), ("presence", "ui_presence")):
+            if isinstance(ui.get(key), str) and ui[key].strip():
+                object.__setattr__(self, attr, ui[key].strip().lower())
+
     def __post_init__(self) -> None:
+        self._apply_json_settings()
         if not self.whisper_model:
             env_model = os.environ.get("COMPANION_WHISPER_MODEL", "").strip()
             local_turbo = self.workspace_root / "models" / "whisper" / "large-v3-turbo"
@@ -67,36 +135,21 @@ class Config:
                 object.__setattr__(self, attr, os.environ.get(env_name, "").strip())
 
     @property
-    def allowed_root(self) -> Path:
-        return self.workspace_root
-
+    def allowed_root(self) -> Path: return self.workspace_root
     @property
-    def data_dir(self) -> Path:
-        return self.workspace_root / "data"
-
+    def data_dir(self) -> Path: return self.workspace_root / "data"
     @property
-    def audit_log(self) -> Path:
-        return self.data_dir / "audit.jsonl"
-
+    def audit_log(self) -> Path: return self.data_dir / "audit.jsonl"
     @property
-    def context_pack(self) -> Path:
-        return self.data_dir / "context_pack.md"
-
+    def context_pack(self) -> Path: return self.data_dir / "context_pack.md"
     @property
-    def memory_db_path(self) -> Path:
-        return self.data_dir / "memory.db"
-
+    def memory_db_path(self) -> Path: return self.data_dir / "memory.db"
     @property
-    def knowledge_db_path(self) -> Path:
-        return self.data_dir / "knowledge.db"
-
+    def knowledge_db_path(self) -> Path: return self.data_dir / "knowledge.db"
     @property
-    def voice_models_dir(self) -> Path:
-        return self.workspace_root / "models" / "voice"
+    def voice_models_dir(self) -> Path: return self.workspace_root / "models" / "voice"
 
 
 def load_config(workspace_root: Path | None = None) -> Config:
     """Return a Config anchored to workspace_root (or repository root)."""
-    if workspace_root is None:
-        return Config()
-    return Config(workspace_root=Path(workspace_root).resolve())
+    return Config() if workspace_root is None else Config(workspace_root=Path(workspace_root).resolve())

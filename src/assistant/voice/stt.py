@@ -52,6 +52,9 @@ def transcribe_wav(
     language: str | None = None,
     beam_size: int = 1,
     initial_prompt: str | None = None,
+    condition_on_previous_text: bool = False,
+    repetition_penalty: float = 1.15,
+    no_repeat_ngram_size: int = 2,
 ) -> tuple[str, str]:
     """Transcribe a WAV file locally and return (transcript, detected_language)."""
     if language not in _ALLOWED_LANGUAGES:
@@ -63,13 +66,22 @@ def transcribe_wav(
         raise STTError(f"Audio file not found: {path}")
 
     model = _load_model(model_size)
-    segments, info = model.transcribe(
-        str(path),
-        language=language,
-        vad_filter=True,
-        beam_size=beam_size,
-        initial_prompt=initial_prompt,
-    )
+    core_kwargs: dict[str, Any] = {
+        "language": language,
+        "vad_filter": True,
+        "beam_size": beam_size,
+        "initial_prompt": initial_prompt,
+    }
+    try:
+        segments, info = model.transcribe(
+            str(path),
+            **core_kwargs,
+            condition_on_previous_text=condition_on_previous_text,
+            repetition_penalty=repetition_penalty,
+            no_repeat_ngram_size=no_repeat_ngram_size,
+        )
+    except TypeError:
+        segments, info = model.transcribe(str(path), **core_kwargs)
     parts = [text for seg in segments if (text := seg.text.strip())]
     transcript = " ".join(parts)
     detected = getattr(info, "language", None) or language or "unknown"

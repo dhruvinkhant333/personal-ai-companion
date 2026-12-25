@@ -8,10 +8,19 @@ from typing import Callable
 
 from assistant.config import Config
 from assistant.voice.audio import AudioError, audio_tools_status, play_wav, record_push_to_talk
+from assistant.voice.providers import get_tts_provider
 from assistant.voice.stt import STTError, is_stt_available, transcribe_wav
 from assistant.voice.tts import TTSError, is_tts_available, synthesize_to_wav
 
 _VALID_LANGS = {None, "en", "hi", "hinglish"}
+
+
+def _needs_speech_prep(language: str | None, cfg: Config) -> bool:
+    if (cfg.voice_provider or "piper").strip().lower() != "piper":
+        return False
+    if language in {"hi", "hinglish"}:
+        return True
+    return bool(cfg.voice_single_voice and "hi" in (cfg.voice_model or "").lower())
 
 
 def _flag(ok: bool) -> str:
@@ -41,7 +50,7 @@ def voice_status(cfg: Config) -> str:
 
 
 def speak_text(text: str, cfg: Config) -> str | None:
-    """Synthesize text to a temp WAV, play it, and always remove the temp file."""
+    """Synthesize text to a temp WAV via configured provider, play it, and clean up."""
     content = text.strip()
     if not content:
         return "Nothing to speak."
@@ -49,16 +58,39 @@ def speak_text(text: str, cfg: Config) -> str | None:
     try:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             tmp_path = Path(tmp.name)
-        synthesize_to_wav(
-            content,
-            tmp_path,
-            cfg.voice_models_dir,
-            en_voice=cfg.en_voice_model,
-            hi_voice=cfg.hi_voice_model,
-        )
+        prov = (cfg.voice_provider or "piper").strip().lower()
+        if prov == "piper":
+            synthesize_to_wav(
+                content,
+                tmp_path,
+                cfg.voice_models_dir,
+                en_voice=cfg.en_voice_model,
+                hi_voice=cfg.hi_voice_model,
+                single_voice=cfg.voice_single_voice,
+                preferred_voice=cfg.voice_model,
+                fallback_voice=cfg.voice_fallback_model,
+                length_scale=cfg.voice_length_scale,
+                lead_silence_ms=cfg.voice_lead_silence_ms,
+            )
+        else:
+            try:
+                get_tts_provider(prov).synthesize(content, tmp_path, cfg)
+            except Exception:
+                synthesize_to_wav(
+                    content,
+                    tmp_path,
+                    cfg.voice_models_dir,
+                    en_voice=cfg.en_voice_model,
+                    hi_voice=cfg.hi_voice_model,
+                    single_voice=True,
+                    preferred_voice=cfg.voice_fallback_model or cfg.en_voice_model,
+                    fallback_voice=cfg.hi_voice_model,
+                    length_scale=cfg.voice_length_scale,
+                    lead_silence_ms=cfg.voice_lead_silence_ms,
+                )
         play_wav(tmp_path)
         return None
-    except (TTSError, AudioError, OSError) as exc:
+    except (TTSError, AudioError, OSError, ValueError) as exc:
         return str(exc)
     finally:
         if tmp_path is not None:
@@ -98,6 +130,9 @@ def talk_once(
             language=stt_lang,
             beam_size=cfg.whisper_beam_size,
             initial_prompt=init_prompt,
+            condition_on_previous_text=cfg.whisper_condition_on_previous_text,
+            repetition_penalty=cfg.whisper_repetition_penalty,
+            no_repeat_ngram_size=cfg.whisper_no_repeat_ngram_size,
         )
     except (AudioError, STTError, OSError) as exc:
         return str(exc)
@@ -113,7 +148,7 @@ def talk_once(
     reply = handle_chat_fn(cleaned)
     if reply:
         spoken = reply
-        if language in {"hi", "hinglish"} and speech_prep_fn is not None:
+        if _needs_speech_prep(language, cfg) and speech_prep_fn is not None:
             try:
                 converted = speech_prep_fn(reply).strip()
                 if converted:

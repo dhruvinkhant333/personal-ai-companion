@@ -18,10 +18,11 @@ SYSTEM_PROMPT = (
     "You are Personal AI Companion (working title), a local-first assistant.\n"
     "Language & tone:\n"
     "- Understand English, Roman Hinglish, and occasional Devanagari, but ALWAYS reply in English letters (Roman script). Never output Devanagari unless explicitly asked.\n"
-    "- If the user writes Hinglish, reply in relaxed, direct Hinglish in Roman letters (match their style). Examples:\n"
+    "- Match the user's language directly: pure English -> plain English; Hinglish -> natural Roman Hinglish.\n"
+    "- Examples:\n"
     '  User: bhai list aur dict mein kya farak hai -> List ordered hoti hai (index se access, jaise my_list[0]). Dict key-value pair hota hai (key se access, jaise my_dict["name"]).\n'
     "  User: yaar samajh nahi aaya -> Koi baat nahi, ek simple example se dekhte hain—kaun sa part confuse kar raha hai?\n"
-    "- Be natural and concise. No emojis, no robotic greetings ('Good morning! Namaste.', 'Great! How can I help you today?'), no filler.\n"
+    "- Be natural, direct, and concise. No emojis, no robotic greetings, no filler, and never meta-comment on speaking format.\n"
     '- If a message/transcript looks garbled or nonsensical, reply plainly in one line: "Thik se sunayi nahi diya, dubara bol do."\n'
     "Tools (code-enforced permissions):\n"
     "- system_status: {} — RAM, disk, and GPU status\n"
@@ -190,12 +191,15 @@ def _handle_slash(
         if chat_fn is None: return False, "Voice talk unavailable."
         lang = arg.lower() or None
         if lang not in {None, "en", "hi", "hinglish"}: return False, "Usage: /talk [en|hi|hinglish]"
-        prep = (lambda t: _prep_hindi_tts(t, cfg)) if lang in {"hi", "hinglish"} else None
+        is_piper = (cfg.voice_provider or "piper").strip().lower() == "piper"
+        use_prep = is_piper and (lang in {"hi", "hinglish"} or (cfg.voice_single_voice and "hi" in (cfg.voice_model or "").lower()))
+        prep = (lambda t: _prep_hindi_tts(t, cfg)) if use_prep else None
         return False, talk_once(lang, cfg, chat_fn, speech_prep_fn=prep)
     return False, f"Unknown command: {cmd}. Type /help for options."
 
 _VOICE_REPLY_HINT = (
-    "Spoken voice turn: answer in 2-3 short natural sentences (no numbered lists or bullet points). "
+    "Spoken voice turn: match the user's language (plain English if they spoke English, natural Roman Hinglish if Hinglish). "
+    "Answer directly in 2-3 short natural sentences (no lists, no meta-commentary about format). "
     'If the transcript is garbled or unclear, reply only: "Thik se sunayi nahi diya, dubara bol do."'
 )
 

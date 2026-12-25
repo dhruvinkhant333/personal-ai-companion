@@ -31,3 +31,6 @@ benchmarks/raw/
 
 # Local runtime data
 data/
+
+# Vendored UI assets (offline Three.js)
+src/assistant/ui/static/vendor/

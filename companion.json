@@ -1,0 +1,24 @@
+{
+  "voice": {
+    "provider": "edge",
+    "single_voice": true,
+    "model": "en-IN-NeerjaNeural",
+    "fallback_provider": "piper",
+    "fallback_model": "en_US-lessac-medium.onnx",
+    "rate": "+4%",
+    "length_scale": 0.92,
+    "lead_silence_ms": 150,
+    "max_pause_ms": 110
+  },
+  "stt": {
+    "beam_size": 2,
+    "condition_on_previous_text": false,
+    "repetition_penalty": 1.15,
+    "no_repeat_ngram_size": 2
+  },
+  "ui": {
+    "theme": "midnight",
+    "layout": "split",
+    "presence": "orb"
+  }
+}

@@ -1,0 +1,3 @@
+/* Legacy stylesheet shim; styling is split into tokens.css and layout.css. */
+@import url("/static/tokens.css");
+@import url("/static/layout.css");

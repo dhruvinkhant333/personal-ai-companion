@@ -1,14 +1,19 @@
 """Local PipeWire push-to-talk recording and WAV playback helpers."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
+import wave
 
 RECORD_CMD = "pw-record"
 PLAY_CMD = "pw-play"
+CAT_CMD = "pw-cat"
+_SENT_SPLIT_RE = re.compile(r"(?<=[.?!।])\s+")
 LIVE_PROMPT = "[MIC LIVE — speak now, press Enter to stop]"
 OFF_PROMPT = "[MIC OFF]"
 
@@ -150,3 +155,91 @@ def play_wav(wav_path: str | Path) -> None:
         raise AudioError(
             f"{PLAY_CMD} exited with status {result.returncode}{suffix}"
         )
+
+
+def split_sentences(text: str, min_chars: int = 24) -> list[str]:
+    """Split text cleanly on sentence boundaries while merging very short fragments."""
+    compact = " ".join((text or "").split())
+    if not compact:
+        return []
+    raw_parts = [p.strip() for p in _SENT_SPLIT_RE.split(compact) if p.strip()]
+    if not raw_parts:
+        return [compact]
+    merged: list[str] = []
+    buf = ""
+    for part in raw_parts:
+        buf = f"{buf} {part}".strip() if buf else part
+        if len(buf) >= min_chars:
+            merged.append(buf)
+            buf = ""
+    if buf:
+        if merged:
+            merged[-1] = f"{merged[-1]} {buf}"
+        else:
+            merged.append(buf)
+    return merged
+
+
+def play_pcm_stream(
+    chunk_iter: Iterable[bytes],
+    sample_rate: int,
+    channels: int = 1,
+    lead_silence_ms: int = 150,
+) -> None:
+    """Stream raw s16 PCM chunks via pw-cat with single startup lead silence (fallback: pw-play)."""
+    silence = b"\x00" * (max(0, int(sample_rate * lead_silence_ms / 1000)) * max(1, channels) * 2)
+    if shutil.which(CAT_CMD):
+        proc: subprocess.Popen[bytes] | None = None
+        wrote_lead = False
+        try:
+            proc = subprocess.Popen(
+                [CAT_CMD, "--playback", "--raw", "--rate", str(sample_rate), "--channels", str(channels), "--format", "s16", "-"],
+                shell=False,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            assert proc.stdin is not None
+            for chunk in chunk_iter:
+                if not chunk:
+                    continue
+                if not wrote_lead:
+                    if silence:
+                        proc.stdin.write(silence)
+                    wrote_lead = True
+                proc.stdin.write(chunk)
+                proc.stdin.flush()
+            proc.stdin.close()
+            proc.wait(timeout=30)
+            if proc.returncode not in (0, None):
+                detail = _read_stderr_snippet(proc)
+                raise AudioError(f"{CAT_CMD} exited with status {proc.returncode}" + (f": {detail}" if detail else ""))
+            return
+        except OSError as exc:
+            raise AudioError(f"Failed to stream via {CAT_CMD}: {exc}") from exc
+        finally:
+            if proc is not None and proc.poll() is None:
+                _stop_process(proc)
+            if proc is not None:
+                _read_stderr_snippet(proc)
+
+    # Fallback: concatenate to temp WAV and play with pw-play.
+    pcm_all = bytearray()
+    for chunk in chunk_iter:
+        if chunk:
+            pcm_all.extend(chunk)
+    if not pcm_all:
+        return
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+        with wave.open(str(tmp_path), "wb") as wf:
+            wf.setnchannels(channels)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(silence + bytes(pcm_all))
+        play_wav(tmp_path)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
