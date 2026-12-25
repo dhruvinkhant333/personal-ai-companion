@@ -18,6 +18,7 @@ const statePill = document.getElementById("state-pill");
 const brandName = document.getElementById("brand-name");
 const modelChip = document.getElementById("model-chip");
 const kbChip = document.getElementById("kb-chip");
+const remChip = document.getElementById("rem-chip");
 const voiceStatus = document.getElementById("voice-status");
 const voiceEngine = document.getElementById("voice-engine");
 const voiceModel = document.getElementById("voice-model");
@@ -390,6 +391,11 @@ async function pollStatus() {
     }
     modelChip.textContent = s.model || "—";
     kbChip.textContent = `KB ${s.kb_count ?? 0}`;
+    if (remChip) {
+      const rc = Number(s.reminder_count || 0);
+      remChip.textContent = `Reminders ${rc}`;
+      remChip.classList.toggle("hidden", rc <= 0);
+    }
     voiceStatus.textContent = s.voice?.ready ? "" : "no mic";
     voiceEngine.textContent = `${s.voice?.provider || "piper"}${s.voice?.single_voice ? " · single" : ""}`;
     voiceModel.textContent = (s.voice?.model || "—").replace(".onnx", "");

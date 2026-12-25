@@ -53,11 +53,29 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, id);
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reminders_status_due ON reminders(status, due_at);
 """
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_iso_utc(raw: str) -> datetime:
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def _validate_category(category: str) -> str:
@@ -200,6 +218,62 @@ class MemoryStore:
         cur = conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
         conn.commit()
         return cur.rowcount
+
+    def add_reminder(self, label: str, due_at: str) -> dict[str, Any]:
+        clean_label = label.strip()
+        if not clean_label:
+            raise ValueError("Reminder label must not be empty.")
+        due_iso = _parse_iso_utc(due_at).isoformat()
+        created_at = _utc_now()
+        conn = self._require_conn()
+        cur = conn.execute(
+            "INSERT INTO reminders (label, due_at, status, created_at) VALUES (?, ?, 'pending', ?)",
+            (clean_label, due_iso, created_at),
+        )
+        conn.commit()
+        return {
+            "id": int(cur.lastrowid or 0),
+            "label": clean_label,
+            "due_at": due_iso,
+            "status": "pending",
+            "created_at": created_at,
+        }
+
+    def list_reminders(self, include_done: bool = False) -> list[dict[str, Any]]:
+        conn = self._require_conn()
+        where = "" if include_done else "WHERE status = 'pending' "
+        rows = conn.execute(
+            f"SELECT id, label, due_at, status, created_at FROM reminders {where}ORDER BY due_at ASC, id ASC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def cancel_reminder(self, reminder_id: int) -> bool:
+        conn = self._require_conn()
+        cur = conn.execute(
+            "UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'",
+            (reminder_id,),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+    def pop_due_reminders(self, now_iso: str) -> list[dict[str, Any]]:
+        now_dt = _parse_iso_utc(now_iso)
+        conn = self._require_conn()
+        rows = conn.execute(
+            "SELECT id, label, due_at, status, created_at FROM reminders "
+            "WHERE status = 'pending' ORDER BY due_at ASC, id ASC"
+        ).fetchall()
+        due: list[dict[str, Any]] = []
+        for r in rows:
+            if _parse_iso_utc(str(r["due_at"])) <= now_dt:
+                item = dict(r)
+                item["status"] = "fired"
+                due.append(item)
+        if due:
+            ids = [(d["id"],) for d in due]
+            conn.executemany("UPDATE reminders SET status = 'fired' WHERE id = ?", ids)
+            conn.commit()
+        return due
 
     def add_turn(self, role: str, content: str) -> int:
         conn = self._require_conn()

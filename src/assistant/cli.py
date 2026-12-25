@@ -61,6 +61,11 @@ def build_system_prompt(cfg: Config | None = None) -> str:
         '- delete_memory: {"id": <int>} — delete memory by ID (confirms)\n'
         '- index_knowledge: {"path": "."} — index approved folder into knowledge DB (confirms)\n'
         '- search_knowledge: {"query": "<text>", "limit": 6} — search indexed project knowledge\n'
+        '- open_app: {"app": "<name>"} — open allowlisted desktop app (confirms)\n'
+        '- open_url: {"url": "https://..."} — open validated http/https URL (confirms)\n'
+        '- set_reminder: {"label": "<text>", "minutes": <num>} — set persistent reminder (confirms)\n'
+        "- list_reminders: {} — list pending reminders\n"
+        '- cancel_reminder: {"id": <int>} — cancel pending reminder by ID (confirms)\n'
         "When [Project Knowledge] is provided or the user asks about their own project/code, answer strictly from those file:line hits (or call search_knowledge) and never invent libraries or functions.\n"
         "For a tool call, reply with STRICT raw JSON only (no fences, no extra text):\n"
         '{"tool": "<name>", "args": {...}}\n'
@@ -84,6 +89,9 @@ HELP_TEXT = (
     "  /forget <id>            Delete a memory by ID (confirms)\n"
     "  /index [path]           Index approved folder into knowledge DB (confirms)\n"
     "  /kb <query>             Search indexed local project knowledge\n"
+    "  /open <app_or_url>      Open allowlisted app or http/https URL (confirms)\n"
+    "  /remind <min> <label>   Set a desktop reminder (confirms)\n"
+    "  /reminders              List pending reminders\n"
     "  /route                  Show 3-slot routing status (local, cloud, handoff)\n"
     "  /cloud <prompt>         Send redacted prompt to cloud slot (confirms)\n"
     "  /handoff <task>         Write redacted data/context_pack.md for agy (confirms)\n"
@@ -197,6 +205,19 @@ def _handle_slash(
         return False, _format_tool_result(registry.execute("delete_memory", {"id": mid}))
     if cmd == "/index":
         return False, _format_tool_result(registry.execute("index_knowledge", {"path": arg} if arg else {}))
+    if cmd == "/open":
+        if not arg: return False, "Usage: /open <app_or_url>"
+        if "://" in arg or arg.lower().startswith(("http:", "https:", "file:", "javascript:")):
+            return False, _format_tool_result(registry.execute("open_url", {"url": arg}))
+        return False, _format_tool_result(registry.execute("open_app", {"app": arg}))
+    if cmd == "/remind":
+        p = arg.split(None, 1)
+        if len(p) < 2: return False, "Usage: /remind <minutes> <label>"
+        try: mins = float(p[0])
+        except ValueError: return False, "Usage: /remind <minutes> <label> (minutes must be a number)"
+        return False, _format_tool_result(registry.execute("set_reminder", {"minutes": mins, "label": p[1]}))
+    if cmd == "/reminders":
+        return False, _format_tool_result(registry.execute("list_reminders", {}))
     if cmd in {"/route", "/cloud", "/handoff"}:
         active_router = router
         if active_router is None:

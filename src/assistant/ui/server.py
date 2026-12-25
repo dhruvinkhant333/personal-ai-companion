@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urlparse
+from assistant.actions.desktop import ReminderScheduler
 from assistant.cli import _PROJECT_CUES, _VOICE_REPLY_HINT, build_runtime, build_system_prompt, parse_tool_call, should_think
 from assistant.config import Config, load_config
 from assistant.memory.hints import detect_memory_candidate
@@ -54,6 +55,8 @@ class UIBridge:
         self.rec_wav: Path | None = None
         self.rec_lang, self.last_voice = "en", None
         self.session_id = self._initial_session_id()
+        self.scheduler = ReminderScheduler(cfg.memory_db_path, title="Aria Reminder")
+        self.scheduler.start()
 
     def _initial_session_id(self) -> str:
         if self.cfg.memory_db_path.is_file():
@@ -157,6 +160,12 @@ class UIBridge:
         try: return [{"id": m["id"], "category": m["category"], "content": m["content"]} for m in memory.list_memories()]
         finally: memory.close()
 
+    def list_reminders(self) -> list[dict[str, Any]]:
+        if not self.cfg.memory_db_path.is_file(): return []
+        memory = MemoryStore(self.cfg.memory_db_path)
+        try: return memory.list_reminders(include_done=False)
+        finally: memory.close()
+
     def avatar_file(self) -> Path | None:
         base = self.cfg.data_dir.resolve()
         for ext in _AVATAR_EXTS:
@@ -173,6 +182,7 @@ class UIBridge:
         rate_str = self.cfg.voice_rate if self.cfg.voice_provider == "edge" else f"{self.cfg.voice_length_scale:.1f}x"
         return {
             "model": self.cfg.model, "think_mode": tm, "state": st, "kb_count": self.kb_count(),
+            "reminder_count": len(self.list_reminders()),
             "pending": pub_p, "pending_confirmation": pub_p, "has_avatar": self.avatar_file() is not None, "last_voice": lv,
             "persona": {"name": self.cfg.persona_name, "user_name": self.cfg.persona_user_name, "gender": self.cfg.persona_gender},
             "voice": {"ready": rec_ok and play_ok and stt_ok and tts_ok, "pw_record": rec_ok, "pw_play": play_ok, "stt": stt_ok, "tts": tts_ok, "provider": self.cfg.voice_provider, "model": self.cfg.voice_model, "single_voice": self.cfg.voice_single_voice, "length_scale": self.cfg.voice_length_scale, "rate": rate_str},
@@ -358,6 +368,9 @@ class UIBridge:
 class CompanionHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     def __init__(self, addr: tuple[str, int], bridge: UIBridge) -> None: self.bridge = bridge; super().__init__(addr, _Handler)
+    def server_close(self) -> None:
+        self.bridge.scheduler.stop()
+        super().server_close()
 
 class _Handler(BaseHTTPRequestHandler):
     def log_message(self, _fmt: str, *_args: Any) -> None: pass
@@ -371,6 +384,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/status": self._json(200, bridge.status()); return
         if path == "/api/history": self._json(200, bridge.get_history()); return
         if path == "/api/memories": self._json(200, {"memories": bridge.list_memories()}); return
+        if path == "/api/reminders": self._json(200, {"reminders": bridge.list_reminders()}); return
         if path == "/api/avatar":
             av = bridge.avatar_file()
             if av is None: self._json(404, {"error": "No avatar found."}); return

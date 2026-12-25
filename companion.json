@@ -29,5 +29,14 @@
     "theme": "midnight",
     "layout": "split",
     "presence": "orb"
+  },
+  "desktop": {
+    "apps": {
+      "vscode": ["code"],
+      "browser": ["brave-browser", "google-chrome", "chromium", "firefox"],
+      "terminal": ["konsole", "kitty", "alacritty"],
+      "files": ["dolphin"],
+      "calculator": ["kcalc", "gnome-calculator"]
+    }
   }
 }

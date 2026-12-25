@@ -9,6 +9,13 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_HINGLISH_PROMPT = "exam, project, Python, code, AI, Data Science, Monday, Tuesday, reminder"
+DEFAULT_DESKTOP_APPS: dict[str, list[str]] = {
+    "vscode": ["code"],
+    "browser": ["brave-browser", "google-chrome", "chromium", "firefox"],
+    "terminal": ["konsole", "kitty", "alacritty"],
+    "files": ["dolphin"],
+    "calculator": ["kcalc", "gnome-calculator"],
+}
 
 
 def _load_json_dict(path: Path) -> dict[str, Any]:
@@ -58,19 +65,39 @@ class Config:
     persona_user_name: str = "Leo"
     persona_gender: str = "female"
     persona_tone: str = "warm, grounded, natural friend — concise, honest, never robotic or formal"
+    desktop_apps: dict[str, list[str]] = field(
+        default_factory=lambda: {k: list(v) for k, v in DEFAULT_DESKTOP_APPS.items()}
+    )
     knowledge_roots: tuple[Path, ...] = ()
     cloud_url: str = ""
     cloud_api_key: str = ""
     cloud_model: str = ""
 
     def _apply_json_settings(self) -> None:
-        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}}
+        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}, "desktop": {}}
         for path in (self.workspace_root / "companion.json", self.workspace_root / "data" / "companion.json"):
             data = _load_json_dict(path)
             for section in merged:
                 if isinstance(data.get(section), dict):
-                    merged[section].update(data[section])
-        model_cfg, persona, voice, stt, ui = merged["model"], merged["persona"], merged["voice"], merged["stt"], merged["ui"]
+                    if section == "desktop" and isinstance(data["desktop"].get("apps"), dict):
+                        apps = merged["desktop"].setdefault("apps", {})
+                        apps.update(data["desktop"]["apps"])
+                    else:
+                        merged[section].update(data[section])
+        model_cfg, persona, voice, stt, ui, desktop = (
+            merged["model"], merged["persona"], merged["voice"], merged["stt"], merged["ui"], merged["desktop"]
+        )
+        if isinstance(desktop.get("apps"), dict):
+            cleaned_apps: dict[str, list[str]] = {}
+            for app_key, bins in desktop["apps"].items():
+                if isinstance(app_key, str) and app_key.strip() and isinstance(bins, list):
+                    valid = [b.strip() for b in bins if isinstance(b, str) and b.strip()]
+                    if valid:
+                        cleaned_apps[app_key.strip().lower()] = valid
+            if cleaned_apps:
+                base = {k: list(v) for k, v in DEFAULT_DESKTOP_APPS.items()}
+                base.update(cleaned_apps)
+                object.__setattr__(self, "desktop_apps", base)
         if isinstance(model_cfg.get("temperature"), (int, float)) and not isinstance(model_cfg.get("temperature"), bool):
             object.__setattr__(self, "temperature", float(model_cfg["temperature"]))
         for key, attr in (
