@@ -62,7 +62,7 @@ class OllamaClient:
 
     def _build_payload(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         model: str,
         *,
         stream: bool,
@@ -163,7 +163,7 @@ class OllamaClient:
 
     def chat(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         model: str | None = None,
         think: bool = False,
         response_format: dict[str, Any] | str | None = None,

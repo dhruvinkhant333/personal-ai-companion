@@ -9,134 +9,295 @@
   <link rel="stylesheet" href="/static/layout.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <header class="topbar">
-      <div class="topbar-left">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <span id="brand-name" class="brand-name">Aria</span>
-        <span id="state-pill" class="status-pill" data-state="IDLE">Ready</span>
+  <div class="app-shell" id="app-shell">
+    <!-- Full-viewport 2.5D Living Room Stage -->
+    <div id="room-stage" class="room-stage" data-state="IDLE" aria-label="Aria living room"></div>
+
+    <!-- Restore pill visible only in Clean View -->
+    <button type="button" id="restore-ui-btn" class="restore-pill glass-panel liquid-glass" aria-label="Exit Clean View">
+      Exit Clean View
+    </button>
+
+    <!-- Pin Object hint banner & compact inline popover (hidden unless pinning) -->
+    <div id="pin-hint" class="pin-hint glass-panel liquid-glass hidden" role="status">
+      <span>Click anywhere on the scene to place an object</span>
+      <button type="button" id="pin-hint-cancel" class="hint-btn">Cancel</button>
+    </div>
+    <form id="pin-form" class="pin-form glass-panel liquid-glass hidden" autocomplete="off">
+      <div class="pin-form-title">Pin Object</div>
+      <input id="pin-label-input" type="text" placeholder="Object name (e.g. Window Seat)" aria-label="Object name" required />
+      <input id="pin-activity-input" type="text" placeholder="Activity (optional, e.g. watching the rain)" aria-label="Object activity" />
+      <div class="pin-form-actions">
+        <button type="button" id="pin-cancel-btn" class="hud-btn">Cancel</button>
+        <button type="submit" class="send-btn">Save</button>
       </div>
-      <div class="topbar-right">
-        <span id="model-chip" class="meta-chip mono">—</span>
-        <span id="kb-chip" class="meta-chip mono">KB 0</span>
-        <span id="rem-chip" class="meta-chip mono hidden" title="Pending reminders"></span>
-        <div class="pill-group" role="group" aria-label="Theme">
-          <button type="button" class="mini-seg active" data-theme-btn="midnight">Midnight</button>
-          <button type="button" class="mini-seg" data-theme-btn="warm">Warm</button>
+    </form>
+
+    <!-- Centered Liquid Glass App Permissions Modal -->
+    <div id="apps-modal-backdrop" class="modal-backdrop hidden" role="presentation">
+      <div id="apps-modal" class="apps-modal glass-panel liquid-glass" role="dialog" aria-modal="true" aria-labelledby="apps-modal-title">
+        <div class="modal-head">
+          <div>
+            <div id="apps-modal-title" class="drawer-title">App Permissions</div>
+            <div id="apps-modal-sub" class="life-subtitle">Control which apps open directly, ask first, or stay off.</div>
+          </div>
+          <button type="button" id="apps-modal-close" class="icon-btn" title="Close" aria-label="Close">×</button>
         </div>
-        <button type="button" id="new-chat-btn" class="ghost-btn">New Chat</button>
-        <button type="button" id="reindex-btn" class="ghost-btn">Re-index</button>
+        <div class="modal-search-wrap">
+          <input id="apps-search-input" type="search" placeholder="Search apps..." aria-label="Search apps" />
+        </div>
+        <div id="apps-modal-list" class="apps-modal-list"></div>
+        <form id="apps-add-form" class="apps-add-form" autocomplete="off">
+          <input id="apps-add-name" type="text" placeholder="App name (e.g. editor)" aria-label="App name" required />
+          <input id="apps-add-bin" type="text" placeholder="Command (e.g. kate)" aria-label="Executable name" required />
+          <select id="apps-add-perm" aria-label="Permission">
+            <option value="ask">Ask</option>
+            <option value="auto">Auto</option>
+            <option value="off">Off</option>
+          </select>
+          <button type="submit" class="mem-save-btn">+ Add</button>
+        </form>
+        <div id="apps-add-error" class="apps-error hidden"></div>
       </div>
+    </div>
+
+    <!-- Left floating Liquid Glass HUD & Controls (20px grid) -->
+    <header class="presence-hud glass-panel liquid-glass" aria-label="Presence and controls">
+      <div class="hud-top">
+        <div class="hud-identity">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span id="brand-name" class="brand-name">Aria</span>
+          <span id="state-pill" class="status-pill" data-state="IDLE">Ready</span>
+        </div>
+        <div id="life-subtitle" class="life-subtitle">Loading room state...</div>
+      </div>
+      <nav class="hud-actions" aria-label="Panels and actions">
+        <button type="button" class="hud-btn" data-drawer-tab="memory">Memory</button>
+        <button type="button" class="hud-btn" data-drawer-tab="learned">Learned</button>
+        <button type="button" class="hud-btn" data-drawer-tab="reminders">
+          Reminders <span id="rem-badge" class="count-badge hidden">0</span>
+        </button>
+        <button type="button" class="hud-btn" data-drawer-tab="settings" title="Settings (Glass, Worlds, Assistant)">Settings</button>
+        <span class="hud-sep" aria-hidden="true"></span>
+        <button type="button" id="new-chat-btn" class="hud-btn">New Chat</button>
+        <button type="button" id="clean-view-btn" class="hud-btn" title="Hide side panel for unobstructed view">Clean View</button>
+      </nav>
     </header>
 
-    <main class="workspace">
-      <aside class="presence-rail" aria-label="Companion presence and memory">
-        <div class="presence-stage" id="presence-stage" data-state="IDLE">
-          <div class="aura-ring" aria-hidden="true"></div>
-          <canvas id="robot-canvas" aria-label="Holographic energy core"></canvas>
-          <div id="portrait-frame" class="portrait-frame hidden" aria-hidden="true">
-            <img id="portrait-img" alt="Companion portrait" />
-          </div>
-          <div id="mode-toggle" class="mode-toggle hidden" role="group" aria-label="Presence mode">
-            <button type="button" class="mini-seg active" data-presence="orb">Orb</button>
-            <button type="button" class="mini-seg" data-presence="portrait">Portrait</button>
-          </div>
+    <!-- Floating Left Liquid Glass Drawer (single header, zero duplicate tabs) -->
+    <aside id="glass-drawer" class="glass-drawer glass-panel liquid-glass hidden" aria-label="Side drawer">
+      <div class="drawer-head">
+        <span id="drawer-title" class="drawer-title">Saved Memories</span>
+        <div class="panel-actions">
+          <button type="button" id="mem-add-toggle" class="icon-btn" title="Add memory" aria-label="Add memory" aria-expanded="false">+</button>
+          <button type="button" id="mem-refresh" class="icon-btn" title="Refresh memories" aria-label="Refresh memories">↻</button>
+          <button type="button" id="reflect-btn" class="hud-btn accent-btn hidden">Reflect Now</button>
+          <button type="button" id="rem-refresh" class="icon-btn hidden" title="Refresh reminders" aria-label="Refresh reminders">↻</button>
+          <button type="button" id="drawer-close" class="icon-btn" title="Close drawer" aria-label="Close drawer">×</button>
         </div>
+      </div>
 
-        <section class="memory-panel" aria-label="Saved memories">
-          <div class="panel-head">
-            <span class="panel-title">Memory</span>
-            <div class="panel-actions">
-              <button type="button" id="mem-add-toggle" class="icon-btn" title="Add memory" aria-label="Add memory" aria-expanded="false">+</button>
-              <button type="button" id="mem-refresh" class="icon-btn" title="Refresh memories" aria-label="Refresh memories">↻</button>
-            </div>
-          </div>
-          <form id="mem-add-form" class="mem-add-form hidden" autocomplete="off">
-            <select id="mem-add-cat" aria-label="Memory category">
-              <option value="preferences">preferences</option>
-              <option value="study">study</option>
-              <option value="project">project</option>
-              <option value="decisions">decisions</option>
-              <option value="history">history</option>
-              <option value="tasks">tasks</option>
-            </select>
-            <input id="mem-add-input" type="text" placeholder="Save a fact..." aria-label="Memory content" />
-            <button type="submit" class="mem-save-btn">Save</button>
-          </form>
-          <div id="memory-list" class="memory-list">
-            <div class="memory-empty">No saved memories yet.</div>
-          </div>
-        </section>
-
-        <section class="session-card" aria-label="Voice and session info">
-          <div class="session-row">
-            <span class="session-label">Voice engine</span>
-            <span id="voice-engine" class="session-value mono">piper</span>
-          </div>
-          <div class="session-row">
-            <span class="session-label">Active voice</span>
-            <span id="voice-model" class="session-value mono">—</span>
-          </div>
-          <div class="session-row">
-            <span class="session-label">Stage</span>
-            <span id="stage-info" class="session-value mono">orb · 1.0x</span>
-          </div>
-        </section>
-      </aside>
-
-      <section class="chat-workspace" aria-label="Conversation">
-        <div id="chat-feed" class="chat-feed" role="log" aria-live="polite">
-          <div class="welcome-card">
-            <p class="welcome-title">Ready when you are.</p>
-            <p class="welcome-sub">Local-first chat, grounded project search, memory recall, and push-to-talk voice — all running on your machine.</p>
-          </div>
-        </div>
-
-        <div id="confirm-card" class="approval-card hidden" role="alertdialog" aria-labelledby="confirm-title">
-          <div class="approval-head">
-            <div>
-              <div id="confirm-title" class="approval-title">Approval needed</div>
-              <div id="confirm-tool" class="approval-tool mono">confirm_write</div>
-            </div>
-            <div class="approval-actions">
-              <button type="button" id="confirm-deny" class="ghost-btn">Deny</button>
-              <button type="button" id="confirm-approve" class="approve-btn">Approve</button>
-            </div>
-          </div>
-          <pre id="confirm-preview" class="approval-preview mono"></pre>
-        </div>
-
-        <form id="chat-form" class="composer-wrap" autocomplete="off">
-          <div class="command-pill">
-            <textarea id="chat-input" rows="1" placeholder="Ask anything or use voice..."></textarea>
-            <div class="pill-controls">
-              <div class="inline-controls">
-                <div class="pill-group" role="group" aria-label="Think mode">
-                  <button type="button" class="mini-seg active" data-think="auto">Auto</button>
-                  <button type="button" class="mini-seg" data-think="on">On</button>
-                  <button type="button" class="mini-seg" data-think="off">Off</button>
-                </div>
-                <div class="pill-group" role="group" aria-label="Voice language">
-                  <button type="button" class="mini-seg active" data-lang="en">EN</button>
-                  <button type="button" class="mini-seg" data-lang="hinglish">Hinglish</button>
-                </div>
-              </div>
-              <div class="action-controls">
-                <span id="voice-status" class="voice-hint mono" title="Voice status"></span>
-                <button type="button" id="ptt-btn" class="mic-btn" aria-pressed="false" title="Push to talk" aria-label="Push to talk">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="9" y="3" width="6" height="11" rx="3"></rect>
-                    <path d="M5 11a7 7 0 0 0 14 0"></path>
-                    <line x1="12" y1="18" x2="12" y2="21"></line>
-                  </svg>
-                </button>
-                <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">Send</button>
-              </div>
-            </div>
-          </div>
+      <!-- Tab 1: Memory -->
+      <div id="tab-memory" class="drawer-body">
+        <form id="mem-add-form" class="mem-add-form hidden" autocomplete="off">
+          <select id="mem-add-cat" aria-label="Memory category">
+            <option value="preferences">preferences</option>
+            <option value="study">study</option>
+            <option value="project">project</option>
+            <option value="decisions">decisions</option>
+            <option value="history">history</option>
+            <option value="tasks">tasks</option>
+          </select>
+          <input id="mem-add-input" type="text" placeholder="Save a fact..." aria-label="Memory content" />
+          <button type="submit" class="mem-save-btn">Save</button>
         </form>
-      </section>
-    </main>
+        <div id="memory-list" class="scroll-list">
+          <div class="empty-note">No saved memories yet.</div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Learned -->
+      <div id="tab-learned" class="drawer-body hidden">
+        <div id="reflect-status" class="reflect-status hidden"></div>
+        <div id="learned-list" class="scroll-list">
+          <div class="empty-note">No learned lessons yet.</div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Reminders -->
+      <div id="tab-reminders" class="drawer-body hidden">
+        <div id="reminder-list" class="scroll-list">
+          <div class="empty-note">No pending reminders.</div>
+        </div>
+      </div>
+
+      <!-- Tab 4: Unified Settings (Glass / Worlds / Assistant) -->
+      <div id="tab-settings" class="drawer-body hidden">
+        <div class="settings-subtabs" role="tablist" aria-label="Settings sections">
+          <button type="button" class="mini-seg active" data-settings-sub="glass">Glass</button>
+          <button type="button" class="mini-seg" data-settings-sub="worlds">Worlds</button>
+          <button type="button" class="mini-seg" data-settings-sub="assistant">Assistant</button>
+        </div>
+
+        <div id="settings-glass" class="settings-pane">
+          <div class="settings-row">
+            <span>Theme</span>
+            <div class="pill-group" role="group" aria-label="Theme">
+              <button type="button" class="mini-seg active" data-theme-btn="midnight">Midnight</button>
+              <button type="button" class="mini-seg" data-theme-btn="warm">Warm</button>
+            </div>
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="glass-opacity-range">Panel Opacity</label>
+              <span id="glass-opacity-val" class="slider-val mono">36%</span>
+            </div>
+            <input id="glass-opacity-range" class="glass-range" type="range" min="0" max="85" step="1" value="36" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="glass-blur-range">Glass Blur</label>
+              <span id="glass-blur-val" class="slider-val mono">18px</span>
+            </div>
+            <input id="glass-blur-range" class="glass-range" type="range" min="0" max="28" step="1" value="18" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="bubble-opacity-range">Message Opacity</label>
+              <span id="bubble-opacity-val" class="slider-val mono">56%</span>
+            </div>
+            <input id="bubble-opacity-range" class="glass-range" type="range" min="20" max="90" step="1" value="56" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <label for="text-opacity-range">Text Opacity</label>
+              <span id="text-opacity-val" class="slider-val mono">100%</span>
+            </div>
+            <input id="text-opacity-range" class="glass-range" type="range" min="40" max="100" step="1" value="100" />
+          </div>
+          <button type="button" id="glass-reset-btn" class="hud-btn glass-reset-btn">Reset</button>
+        </div>
+
+        <div id="settings-worlds" class="settings-pane hidden">
+          <!-- Level 1: Clean switch view -->
+          <div id="worlds-level-switch" class="worlds-level">
+            <label class="toggle-row">
+              <span>Auto Routine</span>
+              <input id="world-auto-toggle" type="checkbox" checked />
+            </label>
+            <div class="settings-section-label">Places</div>
+            <div id="world-places-grid" class="settings-chips"></div>
+            <button type="button" id="world-edit-open" class="row-nav-btn">
+              <span>Edit Scene</span>
+              <span aria-hidden="true">▸</span>
+            </button>
+          </div>
+
+          <!-- Level 2: Edit Scene sub-view -->
+          <div id="worlds-level-edit" class="worlds-level hidden">
+            <button type="button" id="world-edit-back" class="drawer-back-btn">← Back</button>
+            <div id="world-edit-title" class="settings-section-label">Edit Scene</div>
+            <p id="world-desc" class="glass-settings-note"></p>
+            <div class="settings-chips">
+              <button type="button" id="world-pin-btn" class="hud-btn accent-btn">Pin Object</button>
+              <button type="button" id="world-scan-btn" class="hud-btn">Auto-Detect</button>
+            </div>
+            <p id="world-scan-note" class="glass-settings-note hidden"></p>
+            <div class="settings-section-label">Objects</div>
+            <div id="world-anchors-grid" class="settings-chips"></div>
+            <label class="toggle-row">
+              <span>My scenes folders only</span>
+              <input id="world-folders-only-toggle" type="checkbox" />
+            </label>
+            <div class="settings-chips">
+              <button type="button" id="world-hide-btn" class="hud-btn">Hide this place</button>
+              <button type="button" id="world-restore-btn" class="hud-btn hidden">Restore Built-ins</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="settings-assistant" class="settings-pane hidden">
+          <button type="button" id="apps-manage-btn" class="summary-card-btn">
+            <div>
+              <div class="summary-card-title">App Permissions</div>
+              <div id="apps-summary-counts" class="summary-card-sub mono">Loading...</div>
+            </div>
+            <span class="summary-card-arrow">Manage ▸</span>
+          </button>
+          <div class="settings-section-label">Active Setup</div>
+          <div class="info-kv mono">
+            <span class="info-k">Persona</span><span id="info-persona" class="info-v">Aria</span>
+            <span class="info-k">Model</span><span id="info-model" class="info-v">—</span>
+            <span class="info-k">Voice</span><span id="info-voice" class="info-v">—</span>
+          </div>
+          <button type="button" id="reindex-btn" class="hud-btn" title="Re-index project files into local knowledge DB (asks approval)">Re-index KB</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right floating Liquid Glass Chat Panel (20px grid) -->
+    <section id="chat-panel" class="chat-panel glass-panel liquid-glass" aria-label="Conversation">
+      <div id="chat-feed" class="chat-feed" role="log" aria-live="polite">
+        <div class="welcome-card">
+          <p class="welcome-title">Ready when you are.</p>
+          <p class="welcome-sub">Local-first chat, grounded project search, living memory, and voice — all on your machine.</p>
+        </div>
+      </div>
+
+      <div id="confirm-card" class="approval-card hidden" role="alertdialog" aria-labelledby="confirm-title">
+        <div class="approval-head">
+          <div>
+            <div id="confirm-title" class="approval-title">Approval needed</div>
+            <div id="confirm-tool" class="approval-tool mono">confirm_write</div>
+          </div>
+          <div class="approval-actions">
+            <button type="button" id="confirm-deny" class="hud-btn">Deny</button>
+            <button type="button" id="confirm-approve" class="approve-btn">Approve</button>
+          </div>
+        </div>
+        <pre id="confirm-preview" class="approval-preview mono"></pre>
+      </div>
+
+      <form id="chat-form" class="composer-wrap" autocomplete="off">
+        <div class="command-pill">
+          <textarea id="chat-input" rows="1" placeholder="Ask anything or use voice..."></textarea>
+          <div class="pill-controls">
+            <div class="inline-controls">
+              <div class="pill-group" role="group" aria-label="Think mode">
+                <button type="button" class="mini-seg active" data-think="auto">Auto</button>
+                <button type="button" class="mini-seg" data-think="on">On</button>
+                <button type="button" class="mini-seg" data-think="off">Off</button>
+              </div>
+              <div class="pill-group" role="group" aria-label="Voice language">
+                <button type="button" class="mini-seg active" data-lang="en">EN</button>
+                <button type="button" class="mini-seg" data-lang="hinglish">Hinglish</button>
+              </div>
+            </div>
+            <div class="action-controls">
+              <span id="voice-status" class="voice-hint mono" title="Voice status"></span>
+              <button type="button" id="ptt-btn" class="mic-btn" aria-pressed="false" title="Push to talk" aria-label="Push to talk">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+                  <path d="M5 11a7 7 0 0 0 14 0"></path>
+                  <line x1="12" y1="18" x2="12" y2="21"></line>
+                </svg>
+              </button>
+              <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">Send</button>
+            </div>
+          </div>
+        </div>
+      </form>
+
+      <footer class="panel-footer mono">
+        <span id="model-chip">—</span>
+        <span class="dot-sep">·</span>
+        <span id="kb-chip">KB 0</span>
+        <span class="dot-sep">·</span>
+        <span id="voice-engine">edge</span>
+        <span class="dot-sep">·</span>
+        <span id="stage-info">+4%</span>
+      </footer>
+    </section>
   </div>
 
   <script type="module" src="/static/app.js"></script>

@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urlparse
 from assistant.actions.desktop import ReminderScheduler
-from assistant.cli import _PROJECT_CUES, _VOICE_REPLY_HINT, build_runtime, build_system_prompt, parse_tool_call, should_think
+from assistant.cli import _VOICE_REPLY_HINT, build_runtime, build_system_prompt, parse_tool_call, should_think
 from assistant.config import Config, load_config
+from assistant.knowledge.index import should_query_knowledge
 from assistant.life.engine import LifeEngine
 from assistant.memory.hints import detect_memory_candidate
 from assistant.memory.learning import build_learning_context, consolidate_session
@@ -21,6 +22,7 @@ from assistant.models.ollama_client import OllamaClient
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 _TOKEN_TAG = "__COMPANION_TOKEN__"
 _AVATAR_EXTS = (".png", ".jpg", ".webp")
+_SCENE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 _MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 EmitFn = Callable[[str, dict[str, Any]], None]
 
@@ -65,6 +67,68 @@ def _detect_explicit_app_request(text: str, apps_map: dict[str, list[str]]) -> t
     return ("open_app", {"app": target}) if target in apps_map else None
 
 
+_PLACE_GO_EN_RE = re.compile(
+    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+)?"
+    r"(?:let'?s\s+go(?:\s+back)?\s+(?:to\s+)?(?:the\s+)?|"
+    r"go(?:\s+back)?\s+(?:to\s+)?(?:the\s+)?|"
+    r"switch(?:\s+scene|\s+world|\s+place)?\s+to\s+(?:the\s+)?|"
+    r"move(?:\s+over)?\s+to\s+(?:the\s+)?|"
+    r"take\s+me\s+to\s+(?:the\s+)?|"
+    r"head\s+(?:over\s+)?to\s+(?:the\s+)?|"
+    r"sit\s+(?:at|on|by)\s+(?:the\s+)?|"
+    r"stand\s+(?:at|on|by)\s+(?:the\s+)?|"
+    r"relax\s+(?:at|on|by)\s+(?:the\s+)?)"
+    r"([a-z0-9][a-z0-9 _-]{1,36}?)[.!]*$",
+    re.IGNORECASE,
+)
+_PLACE_GO_HI_RE = re.compile(
+    r"^(?:hey\s+|aria[, ]+|please\s+|chalo\s+)?"
+    r"([a-z0-9][a-z0-9 _-]{1,32}?)\s+"
+    r"(?:(?:pe|par|mein|me|ko|ki\s+taraf)\s+)?"
+    r"(?:chalo|chal|jao|ja|aao|aa\s+jao|baith(?:o|\s+jao)?|khade\s+ho(?:\s+jao)?|shift\s+ho(?:\s+jao)?|move\s+kar(?:o|do)?)[.!]*$",
+    re.IGNORECASE,
+)
+
+
+def _match_anchor(target: str, anchors: list[dict[str, Any]]) -> dict[str, Any] | None:
+    t = " ".join(target.lower().replace("_", " ").split())
+    for a in anchors:
+        aid = a["id"].lower().replace("_", " ")
+        lbl = a["label"].lower().replace("_", " ")
+        if t == aid or t == lbl or (len(t) >= 3 and t in lbl.split()):
+            return a
+    return None
+
+
+def _detect_explicit_place_request(text: str, life: LifeEngine) -> tuple[str, dict[str, Any]] | None:
+    raw = text.strip()
+    if not raw or "?" in raw:
+        return None
+    m = _PLACE_GO_EN_RE.match(raw) or _PLACE_GO_HI_RE.match(raw)
+    if m is None:
+        return None
+    target = " ".join(m.group(1).strip().lower().replace("_", " ").split())
+    if not target:
+        return None
+    if target in {"auto", "auto routine", "routine", "life routine"}:
+        return ("move_place", {"place": "auto"})
+    places = life.list_places()
+    # Match exact place id/label first
+    for p in places:
+        pid = p["id"].lower()
+        lbl = p["label"].lower()
+        if target == pid.replace("_", " ") or target == lbl or target == pid:
+            return ("move_place", {"place": p["id"]})
+    # Match anchor in active place first, then any other place
+    cur_pid = life.snapshot().get("place_id")
+    ordered = sorted(places, key=lambda p: 0 if p["id"] == cur_pid else 1)
+    for p in ordered:
+        hit = _match_anchor(target, p.get("anchors", []))
+        if hit is not None:
+            return ("move_place", {"place": p["id"], "anchor": hit["id"]})
+    return None
+
+
 def _short_voice_tool_reply(name: str, args: dict[str, Any], tres: dict[str, Any], lang: str) -> str:
     hi = _norm_lang(lang) == "hinglish"
     status = str(tres.get("status", "ok" if tres.get("ok") else "error"))
@@ -86,6 +150,9 @@ def _short_voice_tool_reply(name: str, args: dict[str, Any], tres: dict[str, Any
         return f"Done, {label} ka reminder set kar diya." if hi else f"Done, reminder set for {label}."
     if name == "cancel_reminder":
         return "Reminder cancel kar diya." if hi else "Cancelled that reminder."
+    if name == "move_place":
+        msg = str(tres.get("result") or "").strip()
+        return msg or ("Chalo, jagah badal li." if hi else "Moved there.")
     return str(tres.get("result") or "Done.").strip().splitlines()[0]
 
 
@@ -246,8 +313,33 @@ class UIBridge:
         self.playback_gen = 0
         self.stop_speaking_event = threading.Event()
         self.life = LifeEngine(cfg)
+        self._scan_lock = threading.Lock()
+        self._scan_attempted: set[str] = set()
+        self._ensure_scenes_dir()
         self.scheduler = ReminderScheduler(cfg.memory_db_path, title="Aria Reminder")
         self.scheduler.start()
+
+    def _ensure_scenes_dir(self) -> None:
+        scenes_dir = self.cfg.data_dir / "scenes"
+        try:
+            scenes_dir.mkdir(parents=True, exist_ok=True)
+            if not any(scenes_dir.iterdir()):
+                (scenes_dir / "README.txt").write_text(
+                    "Drop custom local images here (no external URLs needed):\n"
+                    "- Multi-world folders (recommended):\n"
+                    "    data/scenes/home/bg.jpg      (optional fg.png rendered in front of Aria)\n"
+                    "    data/scenes/garden/bg.jpg    (optional fg.png, optional scene.json)\n"
+                    "    data/scenes/beach/bg.jpg     (optional fg.png, optional scene.json)\n"
+                    "    data/scenes/lab/bg.jpg       (optional fg.png, optional scene.json)\n"
+                    "    data/scenes/<custom>/bg.jpg  (auto-discovered custom place!)\n"
+                    "- Legacy flat files (still supported for Home):\n"
+                    "    room.jpg / room.png / room.webp, or time-slot/scene_id images\n"
+                    "- Optional companion sprite (per-place folder or root scenes/):\n"
+                    "    aria.png / aria.webp, or aria_<posture>.png / aria_<state>.png\n",
+                    encoding="utf-8",
+                )
+        except OSError:
+            pass
 
     def next_playback_gen(self) -> int:
         with self.lock:
@@ -448,6 +540,299 @@ class UIBridge:
             if cand.is_relative_to(base) and cand.is_file(): return cand
         return None
 
+    def list_scenes(self) -> list[str]:
+        scenes_dir = self.cfg.data_dir / "scenes"
+        if not scenes_dir.is_dir():
+            return []
+        return sorted(
+            p.name for p in scenes_dir.iterdir()
+            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in _SCENE_EXTS
+        )
+
+    def scene_file(self, filename: str) -> tuple[int, Path | None]:
+        raw = str(filename or "")
+        if not raw or raw.startswith(".") or "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw:
+            return 400, None
+        if Path(raw).suffix.lower() not in _SCENE_EXTS:
+            return 400, None
+        scenes_dir = (self.cfg.data_dir / "scenes").resolve()
+        target = (scenes_dir / raw).resolve()
+        if not target.is_relative_to(scenes_dir):
+            return 400, None
+        if not target.is_file():
+            return 404, None
+        return 200, target
+
+    def scene_place_file(self, place: str, filename: str) -> tuple[int, Path | None]:
+        for seg in (place, filename):
+            raw = str(seg or "")
+            if not raw or raw.startswith(".") or "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw:
+                return 400, None
+        if Path(filename).suffix.lower() not in _SCENE_EXTS:
+            return 400, None
+        scenes_dir = (self.cfg.data_dir / "scenes").resolve()
+        target = (scenes_dir / place / filename).resolve()
+        if not target.is_relative_to(scenes_dir):
+            return 400, None
+        if not target.is_file():
+            return 404, None
+        return 200, target
+
+    def _maybe_auto_scan_new_places(self, payload: dict[str, Any]) -> None:
+        from assistant.life.vision import scan_scene_image
+        for p in payload.get("places") or []:
+            if not p.get("custom") or p.get("has_scene_json"):
+                continue
+            pid = str(p.get("id") or "")
+            if not pid:
+                continue
+            with self._scan_lock:
+                if pid in self._scan_attempted:
+                    continue
+                self._scan_attempted.add(pid)
+            bg = self.life.place_bg_file(pid)
+            if bg is None:
+                continue
+            def _scan_worker(img_path: Path = bg, place_key: str = pid) -> None:
+                cli = self._client_override or OllamaClient(
+                    self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
+                    self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+                )
+                try:
+                    scan_scene_image(img_path, place_key, cli, force=False)
+                except Exception as exc:
+                    print(f"[vision] auto-scan skipped for {place_key}: {exc}", file=sys.stderr, flush=True)
+            threading.Thread(target=_scan_worker, name=f"scan-{pid}", daemon=True).start()
+
+    def _persist_life_override(self, updates: dict[str, Any]) -> None:
+        override_path = self.cfg.data_dir / "companion.json"
+        existing: dict[str, Any] = {}
+        if override_path.is_file():
+            try:
+                loaded = json.loads(override_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict): existing = loaded
+            except (OSError, json.JSONDecodeError):
+                existing = {}
+        existing.setdefault("life", {}).update(updates)
+        try:
+            override_path.parent.mkdir(parents=True, exist_ok=True)
+            override_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def world_payload(self) -> dict[str, Any]:
+        with self.lock: st = self.state.lower()
+        payload = self.life.world_payload(interaction_state=st)
+        self._maybe_auto_scan_new_places(payload)
+        return payload
+
+    def hide_world_place(self, place: str) -> tuple[int, dict[str, Any]]:
+        try:
+            payload = self.life.hide_place(place)
+            self._persist_life_override({"hidden_places": payload["hidden_places"]})
+            self.cfg = replace(self.cfg, life_hidden_places=tuple(payload["hidden_places"]))
+            return 200, {"ok": True, **payload}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def restore_world_places(self) -> tuple[int, dict[str, Any]]:
+        payload = self.life.restore_builtin_places()
+        self._persist_life_override({"hidden_places": [], "folders_only": False})
+        self.cfg = replace(self.cfg, life_hidden_places=(), life_folders_only=False)
+        return 200, {"ok": True, **payload}
+
+    def scan_world_place(self, place: str, force: bool = True) -> tuple[int, dict[str, Any]]:
+        from assistant.life.vision import scan_scene_image
+        raw_p = str(place or "").strip() or str(self.life.snapshot().get("place_id") or "home")
+        try:
+            bg = self.life.place_bg_file(raw_p)
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        if bg is None:
+            return 404, {"ok": False, "error": f"No background image found for '{raw_p}'."}
+        cli = self._client_override or OllamaClient(
+            self.cfg.endpoint, self.cfg.model, self.cfg.num_ctx,
+            self.cfg.num_predict, self.cfg.timeout_s, temperature=0.0,
+        )
+        scan_res = scan_scene_image(bg, raw_p.lower(), cli, force=bool(force))
+        return 200, {"ok": scan_res.get("status") == "ok", "scan": scan_res, **self.world_payload()}
+
+    def set_world_place(self, place: str, anchor: str | None = None) -> tuple[int, dict[str, Any]]:
+        try:
+            payload = self.life.set_place(place, anchor)
+            return 200, {"ok": True, **payload}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def interact_world(self, anchor: str) -> tuple[int, dict[str, Any]]:
+        try:
+            payload = self.life.interact(anchor)
+            return 200, {"ok": True, **payload}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def save_world_anchor(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        place = str(body.get("place") or "").strip() or str(self.life.snapshot().get("place_id") or "home")
+        try:
+            payload = self.life.save_custom_anchor(
+                place_id=place,
+                label=str(body.get("label") or ""),
+                x=body.get("x"),  # type: ignore[arg-type]
+                y=body.get("y"),  # type: ignore[arg-type]
+                activity=str(body.get("activity") or ""),
+                posture=str(body.get("posture") or "seated_relaxed"),
+            )
+            return 200, {"ok": True, **payload}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def delete_world_anchor(self, place: str, anchor_id: str) -> tuple[int, dict[str, Any]]:
+        try:
+            payload = self.life.delete_custom_anchor(place, anchor_id)
+            return 200, {"ok": True, **payload}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def list_apps(self) -> list[dict[str, Any]]:
+        perms = self.cfg.desktop_app_permissions or {}
+        default_mode = "ask" if self.cfg.desktop_confirm_open_app else "auto"
+        out: list[dict[str, Any]] = []
+        for app_id in sorted(self.cfg.desktop_apps):
+            cands = list(self.cfg.desktop_apps[app_id])
+            resolved = next((r for c in cands if (r := shutil.which(c))), None)
+            out.append({
+                "id": app_id,
+                "label": app_id.replace("_", " ").replace("-", " ").title(),
+                "candidates": cands,
+                "resolved_binary": resolved,
+                "installed": bool(resolved),
+                "permission": perms.get(app_id, default_mode),
+            })
+        return out
+
+    def _persist_desktop_override(self, updates: dict[str, Any]) -> None:
+        override_path = self.cfg.data_dir / "companion.json"
+        existing: dict[str, Any] = {}
+        if override_path.is_file():
+            try:
+                loaded = json.loads(override_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict): existing = loaded
+            except (OSError, json.JSONDecodeError):
+                existing = {}
+        desk = existing.setdefault("desktop", {})
+        for k, v in updates.items():
+            if isinstance(v, dict):
+                desk.setdefault(k, {}).update(v)
+            else:
+                desk[k] = v
+        override_path.parent.mkdir(parents=True, exist_ok=True)
+        override_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+
+    def set_app_permission(self, app_id: str, permission: str) -> tuple[int, dict[str, Any]]:
+        aid = str(app_id or "").strip().lower()
+        perm = str(permission or "").strip().lower()
+        if not aid or aid not in self.cfg.desktop_apps:
+            return 400, {"ok": False, "error": f"Unknown app '{app_id}'."}
+        if perm not in {"auto", "ask", "off"}:
+            return 400, {"ok": False, "error": "Permission must be auto, ask, or off."}
+        new_perms = dict(self.cfg.desktop_app_permissions or {})
+        new_perms[aid] = perm
+        try:
+            self._persist_desktop_override({"app_permissions": {aid: perm}})
+        except OSError as exc:
+            return 500, {"ok": False, "error": f"Could not save app permission: {exc}"}
+        self.cfg = replace(self.cfg, desktop_app_permissions=new_perms)
+        return 200, {"ok": True, "apps": self.list_apps()}
+
+    def add_custom_app(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        aid = str(body.get("app") or "").strip().lower()
+        binary = str(body.get("binary") or "").strip()
+        perm = str(body.get("permission") or "ask").strip().lower()
+        if not re.match(r"^[a-z0-9][a-z0-9_-]{0,31}$", aid):
+            return 400, {"ok": False, "error": "App id must use lowercase letters, digits, _ or -."}
+        if not re.match(r"^[A-Za-z0-9._-]+$", binary) or ".." in binary or binary.startswith("-"):
+            return 400, {"ok": False, "error": "Binary must be a plain command name with no slashes, spaces, or flags."}
+        if perm not in {"auto", "ask", "off"}:
+            return 400, {"ok": False, "error": "Permission must be auto, ask, or off."}
+        new_apps = {k: list(v) for k, v in self.cfg.desktop_apps.items()}
+        new_apps[aid] = [binary]
+        new_perms = dict(self.cfg.desktop_app_permissions or {})
+        new_perms[aid] = perm
+        try:
+            self._persist_desktop_override({"apps": {aid: [binary]}, "app_permissions": {aid: perm}})
+        except OSError as exc:
+            return 500, {"ok": False, "error": f"Could not save app: {exc}"}
+        self.cfg = replace(self.cfg, desktop_apps=new_apps, desktop_app_permissions=new_perms)
+        return 200, {"ok": True, "apps": self.list_apps()}
+
+    def get_settings(self) -> dict[str, Any]:
+        snap = self.life.snapshot()
+        return {
+            "desktop": {"confirm_open_app": bool(self.cfg.desktop_confirm_open_app)},
+            "life": {
+                "mode": snap["mode"],
+                "place": snap["place_id"],
+                "hidden_places": sorted(self.life.hidden_places),
+                "folders_only": bool(self.life.folders_only),
+            },
+            "info": {
+                "model": self.cfg.model,
+                "voice_provider": self.cfg.voice_provider,
+                "voice_model": self.cfg.voice_model,
+                "persona_name": self.cfg.persona_name,
+            },
+        }
+
+    def update_settings(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        override_path = self.cfg.data_dir / "companion.json"
+        existing: dict[str, Any] = {}
+        if override_path.is_file():
+            try:
+                loaded = json.loads(override_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict): existing = loaded
+            except (OSError, json.JSONDecodeError):
+                existing = {}
+        new_confirm = self.cfg.desktop_confirm_open_app
+        new_mode = self.life.mode
+        new_place = self.life.place_id
+        new_folders_only = self.life.folders_only
+        if isinstance(body.get("desktop"), dict) and isinstance(body["desktop"].get("confirm_open_app"), bool):
+            new_confirm = body["desktop"]["confirm_open_app"]
+            existing.setdefault("desktop", {})["confirm_open_app"] = new_confirm
+        if isinstance(body.get("life"), dict):
+            lf = body["life"]
+            if isinstance(lf.get("folders_only"), bool):
+                new_folders_only = lf["folders_only"]
+                existing.setdefault("life", {})["folders_only"] = new_folders_only
+                self.life.set_folders_only(new_folders_only)
+            if isinstance(lf.get("mode"), str) and lf["mode"].strip().lower() in {"auto", "manual"}:
+                new_mode = lf["mode"].strip().lower()
+                existing.setdefault("life", {})["mode"] = new_mode
+            if isinstance(lf.get("place"), str) and lf["place"].strip():
+                cand_place = lf["place"].strip().lower()
+                if cand_place == "auto":
+                    new_mode = "auto"
+                    existing.setdefault("life", {})["mode"] = "auto"
+                else:
+                    valid_ids = {p["id"] for p in self.life.list_places()}
+                    if cand_place not in valid_ids:
+                        return 400, {"ok": False, "error": f"Unknown place '{cand_place}'."}
+                    new_place = cand_place
+                    existing.setdefault("life", {})["place"] = new_place
+        try:
+            override_path.parent.mkdir(parents=True, exist_ok=True)
+            override_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+        except OSError as exc:
+            return 500, {"ok": False, "error": f"Could not save settings: {exc}"}
+        self.cfg = replace(self.cfg, desktop_confirm_open_app=new_confirm, life_mode=new_mode, life_place=new_place, life_folders_only=new_folders_only)
+        self.life.cfg = self.cfg
+        if new_mode == "auto":
+            self.life.set_place("auto")
+        else:
+            try: self.life.set_place(new_place)
+            except ValueError: pass
+        return 200, {"ok": True, "settings": self.get_settings(), "world": self.world_payload()}
+
     def status(self) -> dict[str, Any]:
         with self.lock:
             p, st, tm, lv = self.pending, self.state, self.think_mode, self.last_voice
@@ -466,14 +851,14 @@ class UIBridge:
         }
 
     def _kb_hits(self, text: str, reg: Any) -> tuple[str, list[str]]:
-        if not self.cfg.knowledge_db_path.is_file() or not any(c in text.lower() for c in _PROJECT_CUES): return "", []
+        if not self.cfg.knowledge_db_path.is_file() or not should_query_knowledge(text): return "", []
         res = self._exec_tool(reg, "search_knowledge", {"query": text, "limit": 4})
         body = str(res.get("result") or "").strip() if res.get("ok") else ""
         if not body or body == "No matching knowledge entries.": return "", []
         return f"[Project Knowledge]\n{body}\n\nAnswer strictly from these project code excerpts and cite file paths.\n\n", body.splitlines()
 
     def _runtime(self, memory: MemoryStore) -> tuple[Any, OllamaClient]:
-        _cfg, reg, cli = build_runtime(config=self.cfg, confirm_cb=self.confirm, memory=memory)
+        _cfg, reg, cli = build_runtime(config=self.cfg, confirm_cb=self.confirm, memory=memory, life=self.life)
         return reg, (self._client_override or cli)
 
     def _stream_buffered(self, client: OllamaClient, msgs: list[dict[str, str]], think: bool, emit: EmitFn, on_stream_tok: Callable[[str], None] | None = None) -> tuple[Any, str]:
@@ -486,6 +871,8 @@ class UIBridge:
         status = str(tres.get("status", "ok" if tres.get("ok") else "error"))
         out = str(tres.get("result", "")).strip() if tres.get("ok") else f"[{status}] {tres.get('error') or 'failed'}"
         emit("tool", {"tool": name, "name": name, "status": status, "output": out})
+        if name == "move_place" and tres.get("ok"):
+            emit("world", self.world_payload())
         if voice and name in {"open_app", "open_url", "set_reminder", "cancel_reminder"}:
             short = _short_voice_tool_reply(name, args, tres, active_lang)
             emit("token", {"text": short})
@@ -512,7 +899,7 @@ class UIBridge:
         self.tl.emit = emit
         try:
             reg, client = self._runtime(memory); self.set_state("THINKING")
-            explicit = _detect_explicit_app_request(message, self.cfg.desktop_apps)
+            explicit = _detect_explicit_app_request(message, self.cfg.desktop_apps) or _detect_explicit_place_request(message, self.life)
             if explicit is not None:
                 reply = self._run_tool_and_reply(reg, client, explicit, message, active_lang, emit, voice=False)
                 memory.add_chat_message(sid, "user", message); memory.add_chat_message(sid, "assistant", reply)
@@ -611,7 +998,7 @@ class UIBridge:
             use_prep = is_piper and (active_lang in {"hi", "hinglish"} or (self.cfg.voice_single_voice and "hi" in (self.cfg.voice_model or "").lower()))
             reg, client = self._runtime(memory)
             live_speaker: _LiveSpeaker | None = None
-            explicit = _detect_explicit_app_request(cleaned, self.cfg.desktop_apps)
+            explicit = _detect_explicit_app_request(cleaned, self.cfg.desktop_apps) or _detect_explicit_place_request(cleaned, self.life)
             if explicit is not None:
                 reply = self._run_tool_and_reply(reg, client, explicit, cleaned, active_lang, emit, voice=True)
             else:
@@ -677,7 +1064,27 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/memories": self._json(200, {"memories": bridge.list_memories()}); return
         if path == "/api/reminders": self._json(200, {"reminders": bridge.list_reminders()}); return
         if path == "/api/life": self._json(200, bridge.life_snapshot()); return
+        if path == "/api/world": self._json(200, bridge.world_payload()); return
+        if path == "/api/apps": self._json(200, {"apps": bridge.list_apps()}); return
+        if path == "/api/settings": self._json(200, bridge.get_settings()); return
         if path == "/api/learning": self._json(200, bridge.get_learning()); return
+        if path == "/api/scenes": self._json(200, {"scenes": bridge.list_scenes()}); return
+        if path.startswith("/api/scenes/"):
+            raw_path = urlparse(self.path).path
+            raw_rest = raw_path[len("/api/scenes/"):]
+            if "%2f" in raw_rest.lower() or "%5c" in raw_rest.lower() or "%2e%2e" in raw_rest.lower():
+                self._json(400, {"error": "Invalid scene filename."}); return
+            decoded = unquote(raw_rest)
+            parts = decoded.split("/")
+            if len(parts) == 1:
+                code, sc = bridge.scene_file(parts[0])
+            elif len(parts) == 2:
+                code, sc = bridge.scene_place_file(parts[0], parts[1])
+            else:
+                self._json(400, {"error": "Invalid scene path."}); return
+            if code != 200 or sc is None:
+                self._json(code, {"error": "Invalid scene filename." if code == 400 else "Scene not found."}); return
+            self._send(200, _MIME.get(sc.suffix.lower(), "application/octet-stream"), sc.read_bytes()); return
         if path == "/api/avatar":
             av = bridge.avatar_file()
             if av is None: self._json(404, {"error": "No avatar found."}); return
@@ -696,6 +1103,15 @@ class _Handler(BaseHTTPRequestHandler):
         try: body = json.loads(self.rfile.read(n).decode("utf-8")) if n > 0 else {}
         except (ValueError, UnicodeDecodeError): self._json(400, {"error": "Invalid JSON."}); return
         if path == "/api/confirm": ok = bridge.resolve_confirm(str(body.get("id") or ""), bool(body.get("approved"))); self._json(200 if ok else 404, {"ok": ok}); return
+        if path == "/api/world/place": c, d = bridge.set_world_place(str(body.get("place") or ""), body.get("anchor")); self._json(c, d); return
+        if path == "/api/world/interact": c, d = bridge.interact_world(str(body.get("anchor") or "")); self._json(c, d); return
+        if path == "/api/world/anchors": c, d = bridge.save_world_anchor(body if isinstance(body, dict) else {}); self._json(c, d); return
+        if path == "/api/world/hide": c, d = bridge.hide_world_place(str(body.get("place") or "")); self._json(c, d); return
+        if path == "/api/world/restore": c, d = bridge.restore_world_places(); self._json(c, d); return
+        if path == "/api/world/scan": c, d = bridge.scan_world_place(str(body.get("place") or ""), force=bool(body.get("force", True))); self._json(c, d); return
+        if path == "/api/apps/permission": c, d = bridge.set_app_permission(str(body.get("app") or ""), str(body.get("permission") or "")); self._json(c, d); return
+        if path == "/api/apps/add": c, d = bridge.add_custom_app(body if isinstance(body, dict) else {}); self._json(c, d); return
+        if path == "/api/settings": c, d = bridge.update_settings(body if isinstance(body, dict) else {}); self._json(c, d); return
         if path == "/api/session/new": self._json(200, bridge.new_session()); return
         if path == "/api/learn/reflect": self._json(200, bridge.reflect_current_session()); return
         if path == "/api/memories":
@@ -736,6 +1152,14 @@ class _Handler(BaseHTTPRequestHandler):
             try: lid = int(raw_id)
             except ValueError: self._json(400, {"error": "Lesson id must be an integer."}); return
             self._json(200, bridge.delete_lesson(lid)); return
+        if path.startswith("/api/world/anchors/"):
+            raw_rest = urlparse(self.path).path[len("/api/world/anchors/"):]
+            if "%2f" in raw_rest.lower() or "%5c" in raw_rest.lower() or "%2e%2e" in raw_rest.lower():
+                self._json(400, {"ok": False, "error": "Invalid anchor path."}); return
+            parts = unquote(raw_rest).split("/")
+            if len(parts) != 2:
+                self._json(400, {"ok": False, "error": "Expected /api/world/anchors/<place>/<anchor_id>."}); return
+            c, d = bridge.delete_world_anchor(parts[0], parts[1]); self._json(c, d); return
         self._json(404, {"error": "Not found."})
 
 def create_server(cfg: Config | None = None, host: str = "127.0.0.1", port: int | None = None, client: OllamaClient | None = None) -> CompanionHTTPServer:

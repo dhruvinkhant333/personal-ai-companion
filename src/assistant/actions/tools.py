@@ -18,6 +18,7 @@ from assistant.permissions.registry import (
 
 if TYPE_CHECKING:
     from assistant.knowledge.index import KnowledgeIndex
+    from assistant.life.engine import LifeEngine
     from assistant.memory.store import MemoryStore
 
 _SKIP_DIRS = frozenset({".git", "__pycache__", "data", ".venv", "venv", "node_modules"})
@@ -132,10 +133,53 @@ def register_default_tools(
     config: Config,
     memory: MemoryStore | None = None,
     knowledge: KnowledgeIndex | None = None,
+    life: LifeEngine | None = None,
 ) -> None:
-    """Register default read/write, memory, and knowledge tools on the registry."""
+    """Register default read/write, memory, knowledge, and world tools on the registry."""
     holder: list[MemoryStore] = [memory] if memory is not None else []
     kb_holder: list[KnowledgeIndex] = [knowledge] if knowledge is not None else []
+    life_holder: list[LifeEngine] = [life] if life is not None else []
+
+    def get_life() -> LifeEngine:
+        if not life_holder:
+            from assistant.life.engine import LifeEngine as _LE
+            life_holder.append(_LE(config))
+        return life_holder[0]
+
+    def move_place(a: dict[str, Any]) -> str:
+        eng = get_life()
+        place = str(a.get("place") or "").strip().lower()
+        anchor = str(a.get("anchor") or "").strip().lower() or None
+        if place == "auto":
+            snap = eng.set_place("auto")["life"]
+            return f"Returned to auto routine: now at {snap['place_label']}, {snap['activity']}."
+        if place:
+            try:
+                snap = eng.set_place(place, anchor)["life"]
+                return f"Moved to {snap['place_label']}, {snap['activity']}."
+            except ValueError as exc:
+                if anchor is None:
+                    # Allow calling move_place(place="desk") as a natural anchor shorthand.
+                    try:
+                        snap = eng.interact(place)["life"]
+                        return f"Moved to {snap['anchor_label']} in {snap['place_label']}, {snap['activity']}."
+                    except ValueError:
+                        for wp in eng.list_places():
+                            if any(anc["id"] == place for anc in wp["anchors"]):
+                                snap = eng.set_place(wp["id"], place)["life"]
+                                return f"Moved to {snap['anchor_label']} in {snap['place_label']}, {snap['activity']}."
+                raise ValueError(str(exc)) from exc
+        if anchor:
+            try:
+                snap = eng.interact(anchor)["life"]
+                return f"Moved to {snap['anchor_label']} in {snap['place_label']}, {snap['activity']}."
+            except ValueError:
+                for wp in eng.list_places():
+                    if any(anc["id"] == anchor for anc in wp["anchors"]):
+                        snap = eng.set_place(wp["id"], anchor)["life"]
+                        return f"Moved to {snap['anchor_label']} in {snap['place_label']}, {snap['activity']}."
+                raise
+        raise ValueError("Provide a place (auto, home, garden, beach, lab) or anchor id.")
 
     def get_mem() -> MemoryStore:
         if not holder:
@@ -272,6 +316,7 @@ def register_default_tools(
     registry.register("delete_lesson", LEVEL_CONFIRM_WRITE, delete_lesson, "Soft-delete a learned lesson (tombstone).", preview=preview_delete_lesson)
     registry.register("index_knowledge", LEVEL_CONFIRM_WRITE, index_kb, "Index approved folder into local FTS5 knowledge DB.", preview=preview_index)
     registry.register("search_knowledge", LEVEL_READ_ONLY, search_kb, "Search indexed local project knowledge.")
+    registry.register("move_place", LEVEL_READ_ONLY, move_place, "Move Aria to another place (auto, home, garden, beach, lab) or object anchor.")
     registry.register("cloud_chat", LEVEL_CONFIRM_WRITE, run_cloud, "Send redacted prompt to configured cloud model.", preview=preview_cloud)
     registry.register("create_handoff_pack", LEVEL_CONFIRM_WRITE, run_handoff, "Write redacted data/context_pack.md for Antigravity handoff.", preview=preview_handoff)
     from assistant.actions.desktop import register_desktop_tools

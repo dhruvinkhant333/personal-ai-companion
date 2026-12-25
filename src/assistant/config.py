@@ -24,6 +24,55 @@ DEFAULT_LIFE_ROUTINES: dict[str, dict[str, str]] = {
     "night": {"scene_id": "cozy_lamp", "lighting": "warm desk lamp", "activity": "reading quietly under the desk lamp", "mood": "cozy, grounded", "posture": "seated_cozy"},
     "late_night": {"scene_id": "midnight_glow", "lighting": "dim cyan-amber night glow", "activity": "resting quietly on standby with low ambient light", "mood": "quiet, gentle", "posture": "soft_rest"},
 }
+DEFAULT_LIFE_WORLDS: dict[str, dict[str, Any]] = {
+    "home": {
+        "label": "Home",
+        "description": "Cozy sunlit study room overlooking the hills",
+        "ambient_mood": "cozy, grounded",
+        "anchors": [
+            {"id": "desk", "label": "Study Desk", "x": 0.30, "y": 0.72, "scale": 1.0, "posture": "seated_alert", "activity": "working at the study desk"},
+            {"id": "window", "label": "Window", "x": 0.44, "y": 0.62, "scale": 0.94, "posture": "relaxed_upright", "activity": "watching the sky by the window"},
+            {"id": "bed", "label": "Lounge Spot", "x": 0.18, "y": 0.78, "scale": 0.96, "posture": "seated_cozy", "activity": "relaxing with lo-fi music"},
+        ],
+    },
+    "garden": {
+        "label": "Garden",
+        "description": "Quiet courtyard garden lined with greenery",
+        "ambient_mood": "calm, fresh",
+        "anchors": [
+            {"id": "bench", "label": "Garden Bench", "x": 0.32, "y": 0.74, "scale": 1.0, "posture": "seated_relaxed", "activity": "reading on the garden bench"},
+            {"id": "plants", "label": "Courtyard Plants", "x": 0.17, "y": 0.68, "scale": 0.95, "posture": "leaning_in", "activity": "tending the courtyard plants"},
+            {"id": "path", "label": "Stone Path", "x": 0.48, "y": 0.78, "scale": 0.92, "posture": "standing_relaxed", "activity": "taking a quiet stroll"},
+        ],
+    },
+    "beach": {
+        "label": "Beach",
+        "description": "Breezy wooden pier overlooking calm waves",
+        "ambient_mood": "open, mellow",
+        "anchors": [
+            {"id": "railing", "label": "Pier Railing", "x": 0.33, "y": 0.68, "scale": 1.0, "posture": "leaning_back", "activity": "watching the waves from the railing"},
+            {"id": "shore", "label": "Shoreline", "x": 0.19, "y": 0.76, "scale": 0.92, "posture": "standing_relaxed", "activity": "walking near the shoreline"},
+            {"id": "sunset_spot", "label": "Breeze Point", "x": 0.47, "y": 0.64, "scale": 0.96, "posture": "relaxed_upright", "activity": "enjoying the sea breeze"},
+        ],
+    },
+    "lab": {
+        "label": "Lab",
+        "description": "Minimal AI research studio with monitors and board",
+        "ambient_mood": "focused, curious",
+        "anchors": [
+            {"id": "workbench", "label": "AI Workbench", "x": 0.31, "y": 0.72, "scale": 1.0, "posture": "seated_alert", "activity": "tinkering at the AI workbench"},
+            {"id": "monitors", "label": "Monitors", "x": 0.46, "y": 0.66, "scale": 0.95, "posture": "seated_focused", "activity": "checking system monitors"},
+            {"id": "whiteboard", "label": "Whiteboard", "x": 0.18, "y": 0.64, "scale": 0.96, "posture": "standing_focused", "activity": "sketching ideas on the board"},
+        ],
+    },
+}
+
+
+def _clone_worlds(src: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {
+        k: {**v, "anchors": [dict(a) for a in v.get("anchors", []) if isinstance(a, dict)]}
+        for k, v in src.items()
+    }
 
 
 def _load_json_dict(path: Path) -> dict[str, Any]:
@@ -73,13 +122,22 @@ class Config:
     persona_user_name: str = "Leo"
     persona_gender: str = "female"
     persona_tone: str = "warm, grounded, natural friend — concise, honest, never robotic or formal"
+    desktop_confirm_open_app: bool = False
+    desktop_app_permissions: dict[str, str] = field(default_factory=dict)
     desktop_apps: dict[str, list[str]] = field(
         default_factory=lambda: {k: list(v) for k, v in DEFAULT_DESKTOP_APPS.items()}
     )
     life_enabled: bool = True
+    life_mode: str = "auto"
+    life_place: str = "home"
+    life_hidden_places: tuple[str, ...] = ()
+    life_folders_only: bool = False
     life_idle_return_seconds: int = 120
     life_routines: dict[str, dict[str, str]] = field(
         default_factory=lambda: {k: dict(v) for k, v in DEFAULT_LIFE_ROUTINES.items()}
+    )
+    life_worlds: dict[str, dict[str, Any]] = field(
+        default_factory=lambda: _clone_worlds(DEFAULT_LIFE_WORLDS)
     )
     knowledge_roots: tuple[Path, ...] = ()
     cloud_url: str = ""
@@ -92,9 +150,16 @@ class Config:
             data = _load_json_dict(path)
             for section in merged:
                 if isinstance(data.get(section), dict):
-                    if section == "desktop" and isinstance(data["desktop"].get("apps"), dict):
-                        apps = merged["desktop"].setdefault("apps", {})
-                        apps.update(data["desktop"]["apps"])
+                    if section == "desktop":
+                        for dk, dv in data["desktop"].items():
+                            if dk == "apps" and isinstance(dv, dict):
+                                apps = merged["desktop"].setdefault("apps", {})
+                                apps.update(dv)
+                            elif dk == "app_permissions" and isinstance(dv, dict):
+                                perms = merged["desktop"].setdefault("app_permissions", {})
+                                perms.update(dv)
+                            else:
+                                merged["desktop"][dk] = dv
                     elif section == "life":
                         for lk, lv in data["life"].items():
                             if lk == "routines" and isinstance(lv, dict):
@@ -102,6 +167,11 @@ class Config:
                                 for slot, spec in lv.items():
                                     if isinstance(spec, dict):
                                         rmap.setdefault(slot, {}).update(spec)
+                            elif lk == "worlds" and isinstance(lv, dict):
+                                wmap = merged["life"].setdefault("worlds", {})
+                                for wid, wspec in lv.items():
+                                    if isinstance(wspec, dict):
+                                        wmap.setdefault(wid, {}).update(wspec)
                             else:
                                 merged["life"][lk] = lv
                     else:
@@ -111,8 +181,31 @@ class Config:
         )
         if isinstance(life.get("enabled"), bool):
             object.__setattr__(self, "life_enabled", life["enabled"])
+        if isinstance(life.get("mode"), str) and life["mode"].strip().lower() in {"auto", "manual"}:
+            object.__setattr__(self, "life_mode", life["mode"].strip().lower())
+        if isinstance(life.get("place"), str) and life["place"].strip():
+            object.__setattr__(self, "life_place", life["place"].strip().lower())
+        if isinstance(life.get("hidden_places"), list):
+            cleaned_h = tuple(dict.fromkeys(str(p).strip().lower() for p in life["hidden_places"] if isinstance(p, str) and p.strip()))
+            object.__setattr__(self, "life_hidden_places", cleaned_h)
+        if isinstance(life.get("folders_only"), bool):
+            object.__setattr__(self, "life_folders_only", life["folders_only"])
         if isinstance(life.get("idle_return_seconds"), int) and not isinstance(life.get("idle_return_seconds"), bool):
             object.__setattr__(self, "life_idle_return_seconds", max(10, int(life["idle_return_seconds"])))
+        if isinstance(life.get("worlds"), dict):
+            base_w = _clone_worlds(DEFAULT_LIFE_WORLDS)
+            for wid, wspec in life["worlds"].items():
+                if isinstance(wid, str) and wid.strip() and isinstance(wspec, dict):
+                    key = wid.strip().lower()
+                    target = base_w.setdefault(key, {"label": key.title(), "description": "", "ambient_mood": "calm", "anchors": []})
+                    for wk in ("label", "description", "ambient_mood"):
+                        if isinstance(wspec.get(wk), str) and wspec[wk].strip():
+                            target[wk] = wspec[wk].strip()
+                    if isinstance(wspec.get("anchors"), list):
+                        valid_a = [dict(a) for a in wspec["anchors"] if isinstance(a, dict) and a.get("id")]
+                        if valid_a:
+                            target["anchors"] = valid_a
+            object.__setattr__(self, "life_worlds", base_w)
         if isinstance(life.get("routines"), dict):
             base_r = {k: dict(v) for k, v in DEFAULT_LIFE_ROUTINES.items()}
             for slot, spec in life["routines"].items():
@@ -122,6 +215,16 @@ class Config:
                         if isinstance(rv, str) and rv.strip():
                             target[rk] = rv.strip()
             object.__setattr__(self, "life_routines", base_r)
+        if isinstance(desktop.get("confirm_open_app"), bool):
+            object.__setattr__(self, "desktop_confirm_open_app", desktop["confirm_open_app"])
+        if isinstance(desktop.get("app_permissions"), dict):
+            cleaned_perms: dict[str, str] = {}
+            for app_k, mode in desktop["app_permissions"].items():
+                if isinstance(app_k, str) and app_k.strip() and isinstance(mode, str):
+                    mv = mode.strip().lower()
+                    if mv in {"auto", "ask", "off"}:
+                        cleaned_perms[app_k.strip().lower()] = mv
+            object.__setattr__(self, "desktop_app_permissions", cleaned_perms)
         if isinstance(desktop.get("apps"), dict):
             cleaned_apps: dict[str, list[str]] = {}
             for app_key, bins in desktop["apps"].items():

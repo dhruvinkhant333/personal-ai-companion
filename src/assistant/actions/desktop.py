@@ -145,6 +145,13 @@ def register_desktop_tools(
 
     def open_app(a: dict[str, Any]) -> str:
         name, binary = resolve_allowed_app(str(a.get("app") or a.get("name") or ""), config.desktop_apps)
+        perms = getattr(config, "desktop_app_permissions", {}) or {}
+        mode = perms.get(name, "ask" if config.desktop_confirm_open_app else "auto")
+        if mode == "off":
+            raise PermissionError(f"App '{name}' is turned off in App Permissions.")
+        if mode == "ask":
+            if not registry.confirm_cb(f"Open app '{name}' ({binary})"):
+                raise PermissionError(f"Opening '{name}' was denied.")
         return f"Opened '{name}' ({binary}, pid {launch_detached([binary])})."
 
     def preview_app(a: dict[str, Any]) -> str:
@@ -173,7 +180,8 @@ def register_desktop_tools(
         rid = _parse_rem_id(a)
         return f"Cancelled reminder #{rid}." if get_mem().cancel_reminder(rid) else f"Reminder #{rid} not found."
 
-    registry.register("open_app", LEVEL_CONFIRM_WRITE, open_app, "Open an allowlisted desktop app.", preview=preview_app)
+    # Per-app auto/ask/off is enforced dynamically inside open_app while preserving audit logging.
+    registry.register("open_app", LEVEL_READ_ONLY, open_app, "Open an allowlisted desktop app.", preview=preview_app)
     registry.register("open_url", LEVEL_CONFIRM_WRITE, open_url, "Open a validated http/https URL.", preview=lambda a: f"Open URL '{validate_web_url(str(a.get('url') or ''))}'")
     registry.register("set_reminder", LEVEL_CONFIRM_WRITE, set_rem, "Set a persistent reminder.", preview=preview_rem)
     registry.register("list_reminders", LEVEL_READ_ONLY, lambda _a: "\n".join(f"[#{r['id']}] {r['label']} (due {r['due_at']})" for r in get_mem().list_reminders()) or "No pending reminders.", "List pending reminders.")

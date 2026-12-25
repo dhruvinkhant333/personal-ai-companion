@@ -61,6 +61,14 @@ CREATE TABLE IF NOT EXISTS reminders (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_status_due ON reminders(status, due_at);
+CREATE TABLE IF NOT EXISTS place_habits (
+    time_slot TEXT NOT NULL,
+    place_id TEXT NOT NULL,
+    anchor_id TEXT NOT NULL,
+    visits INTEGER NOT NULL DEFAULT 1,
+    last_visited TEXT NOT NULL,
+    PRIMARY KEY (time_slot, place_id, anchor_id)
+);
 CREATE TABLE IF NOT EXISTS episodes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL UNIQUE,
@@ -517,6 +525,60 @@ class MemoryStore:
             (limit,),
         ).fetchall()
         return [{"role": str(r["role"]), "content": str(r["content"])} for r in rows]
+
+    def record_place_visit(self, time_slot: str, place_id: str, anchor_id: str) -> None:
+        slot = str(time_slot or "").strip().lower()
+        pid = str(place_id or "").strip().lower()
+        aid = str(anchor_id or "").strip().lower()
+        if not slot or not pid or not aid:
+            return
+        now = _utc_now()
+        conn = self._require_conn()
+        with conn:
+            conn.execute(
+                "INSERT INTO place_habits (time_slot, place_id, anchor_id, visits, last_visited) "
+                "VALUES (?, ?, ?, 1, ?) "
+                "ON CONFLICT(time_slot, place_id, anchor_id) DO UPDATE SET "
+                "visits = visits + 1, last_visited = excluded.last_visited",
+                (slot, pid, aid, now),
+            )
+
+    def preferred_place_for_slot(
+        self, time_slot: str, available_places: dict[str, dict[str, Any]] | list[dict[str, Any]] | set[str]
+    ) -> tuple[str, str] | None:
+        slot = str(time_slot or "").strip().lower()
+        if not slot or not available_places:
+            return None
+        if isinstance(available_places, dict):
+            valid_map = {k: {a["id"] for a in v.get("anchors", []) if isinstance(a, dict) and a.get("id")} for k, v in available_places.items()}
+        elif isinstance(available_places, list):
+            valid_map = {p["id"]: {a["id"] for a in p.get("anchors", []) if isinstance(a, dict) and a.get("id")} for p in available_places if isinstance(p, dict) and p.get("id")}
+        else:
+            valid_map = {str(p): set() for p in available_places}
+        rows = self._require_conn().execute(
+            "SELECT place_id, anchor_id, visits, last_visited FROM place_habits "
+            "WHERE time_slot = ? AND visits >= 2",
+            (slot,),
+        ).fetchall()
+        if not rows:
+            return None
+        now_dt = datetime.now(timezone.utc)
+        best: tuple[float, str, str] | None = None
+        for r in rows:
+            pid, aid, visits = str(r["place_id"]), str(r["anchor_id"]), int(r["visits"])
+            if pid not in valid_map:
+                continue
+            allowed_anchors = valid_map[pid]
+            if allowed_anchors and aid not in allowed_anchors:
+                continue
+            try:
+                age_days = max(0.0, (now_dt - _parse_iso_utc(str(r["last_visited"]))).total_seconds() / 86400.0)
+            except ValueError:
+                age_days = 0.0
+            score = visits * (1.0 / (1.0 + age_days * 0.05))
+            if best is None or score > best[0]:
+                best = (score, pid, aid)
+        return (best[1], best[2]) if best is not None else None
 
     def close(self) -> None:
         if self._conn is not None:

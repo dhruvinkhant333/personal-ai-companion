@@ -31,6 +31,14 @@
     "presence": "orb"
   },
   "desktop": {
+    "confirm_open_app": false,
+    "app_permissions": {
+      "vscode": "ask",
+      "browser": "ask",
+      "terminal": "auto",
+      "files": "auto",
+      "calculator": "auto"
+    },
     "apps": {
       "vscode": ["code"],
       "browser": ["brave-browser", "google-chrome", "chromium", "firefox"],
@@ -41,7 +49,53 @@
   },
   "life": {
     "enabled": true,
+    "mode": "auto",
+    "place": "home",
+    "hidden_places": [],
+    "folders_only": false,
     "idle_return_seconds": 120,
+    "worlds": {
+      "home": {
+        "label": "Home",
+        "description": "Cozy sunlit study room overlooking the hills",
+        "ambient_mood": "cozy, grounded",
+        "anchors": [
+          {"id": "desk", "label": "Study Desk", "x": 0.30, "y": 0.72, "scale": 1.0, "posture": "seated_alert", "activity": "working at the study desk"},
+          {"id": "window", "label": "Window", "x": 0.44, "y": 0.62, "scale": 0.94, "posture": "relaxed_upright", "activity": "watching the sky by the window"},
+          {"id": "bed", "label": "Lounge Spot", "x": 0.18, "y": 0.78, "scale": 0.96, "posture": "seated_cozy", "activity": "relaxing with lo-fi music"}
+        ]
+      },
+      "garden": {
+        "label": "Garden",
+        "description": "Quiet courtyard garden lined with greenery",
+        "ambient_mood": "calm, fresh",
+        "anchors": [
+          {"id": "bench", "label": "Garden Bench", "x": 0.32, "y": 0.74, "scale": 1.0, "posture": "seated_relaxed", "activity": "reading on the garden bench"},
+          {"id": "plants", "label": "Courtyard Plants", "x": 0.17, "y": 0.68, "scale": 0.95, "posture": "leaning_in", "activity": "tending the courtyard plants"},
+          {"id": "path", "label": "Stone Path", "x": 0.48, "y": 0.78, "scale": 0.92, "posture": "standing_relaxed", "activity": "taking a quiet stroll"}
+        ]
+      },
+      "beach": {
+        "label": "Beach",
+        "description": "Breezy wooden pier overlooking calm waves",
+        "ambient_mood": "open, mellow",
+        "anchors": [
+          {"id": "railing", "label": "Pier Railing", "x": 0.33, "y": 0.68, "scale": 1.0, "posture": "leaning_back", "activity": "watching the waves from the railing"},
+          {"id": "shore", "label": "Shoreline", "x": 0.19, "y": 0.76, "scale": 0.92, "posture": "standing_relaxed", "activity": "walking near the shoreline"},
+          {"id": "sunset_spot", "label": "Breeze Point", "x": 0.47, "y": 0.64, "scale": 0.96, "posture": "relaxed_upright", "activity": "enjoying the sea breeze"}
+        ]
+      },
+      "lab": {
+        "label": "Lab",
+        "description": "Minimal AI research studio with monitors and board",
+        "ambient_mood": "focused, curious",
+        "anchors": [
+          {"id": "workbench", "label": "AI Workbench", "x": 0.31, "y": 0.72, "scale": 1.0, "posture": "seated_alert", "activity": "tinkering at the AI workbench"},
+          {"id": "monitors", "label": "Monitors", "x": 0.46, "y": 0.66, "scale": 0.95, "posture": "seated_focused", "activity": "checking system monitors"},
+          {"id": "whiteboard", "label": "Whiteboard", "x": 0.18, "y": 0.64, "scale": 0.96, "posture": "standing_focused", "activity": "sketching ideas on the board"}
+        ]
+      }
+    },
     "routines": {
       "early_morning": {
         "scene_id": "sunrise_desk",

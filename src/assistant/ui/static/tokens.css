@@ -1,52 +1,70 @@
-/* Theme design tokens for Midnight Glass and Warm Cozy. */
+/* Liquid Glass design tokens for Midnight Glass and Warm Cozy themes. */
 
 :root,
 [data-theme="midnight"] {
-  --bg-top: #090d16;
-  --bg-bot: #111827;
-  --glass: rgba(20, 27, 42, 0.65);
-  --glass-strong: rgba(16, 22, 36, 0.90);
-  --glass-user: rgba(34, 211, 238, 0.11);
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --text: #e6edf3;
-  --muted: #93a1b8;
-  --accent: #22d3ee;
-  --accent-2: #818cf8;
-  --accent-soft: rgba(34, 211, 238, 0.14);
-  --accent-ink: #04131a;
-  --amber: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, 0.14);
-  --danger: #f87171;
-  --blur: 16px;
+  --bg-top: #0b1120;
+  --bg-bot: #070b14;
+  --glass-rgb: 14, 18, 30;
+  --bubble-rgb: 10, 14, 24;
+  --bubble-user-rgb: 16, 36, 56;
+  --text-rgb: 240, 245, 250;
+  --glass-alpha: 0.36;
+  --glass-blur: 18px;
+  --bubble-alpha: 0.56;
+  --text-alpha: 1;
+  --glass-panel: rgba(var(--glass-rgb), var(--glass-alpha));
+  --glass-hud: rgba(var(--glass-rgb), var(--glass-alpha));
+  --glass-strong: rgba(11, 15, 26, 0.78);
+  --glass-border: rgba(255, 255, 255, 0.24);
+  --glass-border-soft: rgba(255, 255, 255, 0.14);
+  --glass-highlight: inset 0 1px 1px rgba(255, 255, 255, 0.32), inset 1px 0 0 rgba(255, 255, 255, 0.14);
+  --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.02) 38%, rgba(255, 255, 255, 0) 62%);
+  --glass-filter: blur(var(--glass-blur)) saturate(165%);
+  --glass-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+  --bubble-user: rgba(var(--bubble-user-rgb), var(--bubble-alpha));
+  --bubble-assistant: rgba(var(--bubble-rgb), var(--bubble-alpha));
+  --text: #f0f5fa;
+  --muted: #b0bfd3;
+  --accent: #7dd3fc;
+  --accent-2: #a5b4fc;
+  --accent-soft: rgba(125, 211, 252, 0.20);
+  --accent-ink: #071923;
+  --amber: #f5b95f;
+  --amber-soft: rgba(245, 185, 95, 0.20);
+  --danger: #fca5a5;
+  --radius-xl: 22px;
   --radius-lg: 18px;
   --radius-md: 12px;
   --radius-sm: 8px;
   --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --shadow: 0 18px 42px rgba(0, 0, 0, 0.38);
-  --glow-bg: radial-gradient(circle at 22% 18%, rgba(34, 211, 238, 0.10), transparent 46%),
-             radial-gradient(circle at 80% 10%, rgba(129, 140, 248, 0.10), transparent 42%);
 }
 
 [data-theme="warm"] {
-  --bg-top: #181416;
-  --bg-bot: #241d1c;
-  --glass: rgba(39, 32, 31, 0.68);
-  --glass-strong: rgba(33, 27, 26, 0.92);
-  --glass-user: rgba(245, 158, 11, 0.12);
-  --border: rgba(255, 235, 205, 0.10);
-  --border-strong: rgba(255, 235, 205, 0.18);
-  --text: #f3ece1;
-  --muted: #b7a898;
-  --accent: #f59e0b;
-  --accent-2: #2dd4bf;
-  --accent-soft: rgba(245, 158, 11, 0.16);
+  --bg-top: #1a1210;
+  --bg-bot: #100b0a;
+  --glass-rgb: 28, 20, 15;
+  --bubble-rgb: 34, 24, 18;
+  --bubble-user-rgb: 58, 38, 22;
+  --text-rgb: 247, 240, 232;
+  --glass-panel: rgba(var(--glass-rgb), var(--glass-alpha));
+  --glass-hud: rgba(var(--glass-rgb), var(--glass-alpha));
+  --glass-strong: rgba(24, 17, 13, 0.80);
+  --glass-border: rgba(255, 240, 222, 0.24);
+  --glass-border-soft: rgba(255, 240, 222, 0.14);
+  --glass-highlight: inset 0 1px 1px rgba(255, 245, 232, 0.30), inset 1px 0 0 rgba(255, 240, 222, 0.13);
+  --glass-sheen: linear-gradient(135deg, rgba(255, 242, 224, 0.12) 0%, rgba(255, 242, 224, 0.02) 38%, rgba(255, 255, 255, 0) 62%);
+  --glass-filter: blur(var(--glass-blur)) saturate(165%);
+  --glass-shadow: 0 18px 48px rgba(0, 0, 0, 0.46);
+  --bubble-user: rgba(var(--bubble-user-rgb), var(--bubble-alpha));
+  --bubble-assistant: rgba(var(--bubble-rgb), var(--bubble-alpha));
+  --text: #f7f0e8;
+  --muted: #cab9a8;
+  --accent: #f5b95f;
+  --accent-2: #6ee7b7;
+  --accent-soft: rgba(245, 185, 95, 0.20);
   --accent-ink: #1e1304;
   --amber: #fbbf24;
-  --amber-soft: rgba(251, 191, 36, 0.16);
-  --danger: #fca5a5;
-  --shadow: 0 18px 42px rgba(0, 0, 0, 0.42);
-  --glow-bg: radial-gradient(circle at 22% 18%, rgba(245, 158, 11, 0.10), transparent 46%),
-             radial-gradient(circle at 80% 12%, rgba(45, 212, 191, 0.08), transparent 42%);
+  --amber-soft: rgba(251, 191, 36, 0.22);
+  --danger: #fda4af;
 }

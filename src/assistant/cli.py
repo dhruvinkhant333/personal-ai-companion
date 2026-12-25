@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from assistant.actions.tools import register_default_tools
 from assistant.config import Config, load_config
+from assistant.knowledge.index import should_query_knowledge
 from assistant.life.engine import LifeEngine
 from assistant.memory.learning import build_learning_context, consolidate_session
 from assistant.memory.store import MemoryStore
@@ -69,7 +70,8 @@ def build_system_prompt(cfg: Config | None = None) -> str:
         '- set_reminder: {"label": "<text>", "minutes": <num>} — set persistent reminder (confirms)\n'
         "- list_reminders: {} — list pending reminders\n"
         '- cancel_reminder: {"id": <int>} — cancel pending reminder by ID (confirms)\n'
-        "- Desktop actions: When the user asks to open an app, open a URL, or set/list/cancel a reminder, ALWAYS emit the JSON tool call (open_app, open_url, set_reminder, list_reminders, cancel_reminder) — never pretend an action ran in plain text.\n"
+        '- move_place: {"place": "<auto|home|garden|beach|lab>", "anchor": "<optional object>"} — move companion to a place or object anchor\n'
+        "- Desktop actions: When the user asks to open an app, open a URL, set/list/cancel a reminder, or move to another place/object (home, garden, beach, lab, desk, window, bench, railing, etc.), ALWAYS emit the JSON tool call — never pretend an action ran in plain text.\n"
         "When [Project Knowledge] is provided or the user asks about their own project/code, answer strictly from those file:line hits (or call search_knowledge) and never invent libraries or functions.\n"
         "For a tool call, reply with STRICT raw JSON only (no fences, no extra text):\n"
         '{"tool": "<name>", "args": {...}}\n'
@@ -130,11 +132,11 @@ def default_confirm(preview: str) -> bool:
         print()
         return False
 
-def build_runtime(config: Config | None = None, confirm_cb: ConfirmFn | None = None, memory: MemoryStore | None = None) -> tuple[Config, PermissionRegistry, OllamaClient]:
+def build_runtime(config: Config | None = None, confirm_cb: ConfirmFn | None = None, memory: MemoryStore | None = None, life: LifeEngine | None = None) -> tuple[Config, PermissionRegistry, OllamaClient]:
     """Initialize config, permission registry with default tools, and Ollama client."""
     cfg = config if config is not None else load_config()
     registry = PermissionRegistry(cfg.workspace_root, cfg.audit_log, confirm_cb=confirm_cb if confirm_cb is not None else default_confirm)
-    register_default_tools(registry, cfg, memory=memory)
+    register_default_tools(registry, cfg, memory=memory, life=life)
     return cfg, registry, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=cfg.temperature)
 
 def parse_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
@@ -313,17 +315,10 @@ _VOICE_REPLY_HINT = (
     'If the transcript is garbled or unclear, reply only: "Thik se sunayi nahi diya, dubara bol do."'
 )
 
-_PROJECT_CUES = (
-    "project", "repo", "code", "file", "class", "function", "config",
-    "whisper", "piper", "ollama", "memory", "permission", "registry",
-    "cli", "voice", "tts", "stt", "index", "tool", ".py", ".md",
-)
-
 def _kb_ground(text: str, registry: PermissionRegistry, cfg: Config | None) -> str:
     if cfg is None or not cfg.knowledge_db_path.is_file():
         return ""
-    low = text.lower()
-    if not any(cue in low for cue in _PROJECT_CUES):
+    if not should_query_knowledge(text):
         return ""
     res = registry.execute("search_knowledge", {"query": text, "limit": 4})
     body = str(res.get("result") or "").strip() if res.get("ok") else ""

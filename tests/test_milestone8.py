@@ -43,17 +43,22 @@ class TestMilestone8(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_desktop_config_loads_and_supports_override(self) -> None:
-        repo_cfg = Config(workspace_root=REPO_ROOT)
+        base_dir = Path(self._tmp.name) / "base_cfg"
+        base_dir.mkdir(exist_ok=True)
+        (base_dir / "companion.json").write_text((REPO_ROOT / "companion.json").read_text(encoding="utf-8"), encoding="utf-8")
+        repo_cfg = Config(workspace_root=base_dir)
+        self.assertFalse(repo_cfg.desktop_confirm_open_app)
         self.assertIn("vscode", repo_cfg.desktop_apps)
         self.assertIn("browser", repo_cfg.desktop_apps)
         self.assertEqual(repo_cfg.desktop_apps["files"], ["dolphin"])
 
         (self.root / "data").mkdir(exist_ok=True)
         (self.root / "data" / "companion.json").write_text(
-            json.dumps({"desktop": {"apps": {"editor": ["kate"]}}}),
+            json.dumps({"desktop": {"confirm_open_app": True, "apps": {"editor": ["kate"]}}}),
             encoding="utf-8",
         )
         ov_cfg = Config(workspace_root=self.root)
+        self.assertTrue(ov_cfg.desktop_confirm_open_app)
         self.assertEqual(ov_cfg.desktop_apps["editor"], ["kate"])
         self.assertIn("vscode", ov_cfg.desktop_apps)
 
@@ -65,7 +70,24 @@ class TestMilestone8(unittest.TestCase):
             prompts.append(msg)
             return allow["flag"]
 
-        _c, reg, _cli = build_runtime(config=self.cfg, confirm_cb=confirm, memory=self.mem)
+        # Default confirm_open_app=False: non-allowlisted still blocked; allowlisted launches directly
+        _c0, reg0, _cli0 = build_runtime(config=self.cfg, confirm_cb=confirm, memory=self.mem)
+        with patch("assistant.actions.desktop.subprocess.Popen") as mock_popen0:
+            for bad in ("rm", "bash", "sh", "python3"):
+                res = reg0.execute("open_app", {"app": bad})
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["status"], "denied")
+            with patch("assistant.actions.desktop.shutil.which", return_value="/usr/bin/code"):
+                mock_popen0.return_value = MagicMock(pid=3131)
+                instant = reg0.execute("open_app", {"app": "vscode"})
+                self.assertTrue(instant["ok"])
+                self.assertIn("3131", instant["result"])
+                self.assertEqual(prompts, [])
+                mock_popen0.assert_called_once()
+
+        # confirm_open_app=True: allowlisted app requires confirmation
+        confirm_cfg = Config(workspace_root=self.root, desktop_confirm_open_app=True)
+        _c, reg, _cli = build_runtime(config=confirm_cfg, confirm_cb=confirm, memory=self.mem)
 
         with patch("assistant.actions.desktop.subprocess.Popen") as mock_popen:
             # Non-allowlisted apps blocked BEFORE prompting or spawning
@@ -252,7 +274,8 @@ class TestMilestone8(unittest.TestCase):
                 return OllamaResult(ok=True, content=text, model=model or self.model)
 
         fake_llm = _ToolFakeLLM()
-        srv = create_server(cfg=self.cfg, host="127.0.0.1", port=0, client=fake_llm)
+        confirm_cfg = Config(workspace_root=self.root, desktop_confirm_open_app=True)
+        srv = create_server(cfg=confirm_cfg, host="127.0.0.1", port=0, client=fake_llm)
         srv.bridge.scheduler.stop()
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
