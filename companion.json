@@ -1,4 +1,13 @@
 {
+  "model": {
+    "temperature": 0.35
+  },
+  "persona": {
+    "name": "Aria",
+    "user_name": "Leo",
+    "gender": "female",
+    "tone": "warm, grounded, natural friend — concise, honest, never robotic or formal"
+  },
   "voice": {
     "provider": "edge",
     "single_voice": true,

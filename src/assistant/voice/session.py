@@ -10,6 +10,7 @@ from assistant.config import Config
 from assistant.voice.audio import AudioError, audio_tools_status, play_wav, record_push_to_talk
 from assistant.voice.providers import get_tts_provider
 from assistant.voice.stt import STTError, is_stt_available, transcribe_wav
+from assistant.voice.translit import devanagari_to_roman
 from assistant.voice.tts import TTSError, is_tts_available, synthesize_to_wav
 
 _VALID_LANGS = {None, "en", "hi", "hinglish"}
@@ -140,7 +141,7 @@ def talk_once(
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
 
-    cleaned = transcript.strip()
+    cleaned = devanagari_to_roman(transcript.strip()).strip()
     if not cleaned:
         return "No speech detected."
     lang_label = detected_lang or language or "auto"

@@ -46,12 +46,14 @@ class OllamaClient:
         num_ctx: int = 4096,
         num_predict: int = 512,
         timeout_s: int = 120,
+        temperature: float | None = None,
     ) -> None:
         self.endpoint = endpoint.rstrip("/")
         self.model = model
         self.num_ctx = num_ctx
         self.num_predict = num_predict
         self.timeout_s = timeout_s
+        self.temperature = temperature
 
     def _is_loopback(self) -> bool:
         parsed = urlparse(self.endpoint)
@@ -62,12 +64,13 @@ class OllamaClient:
         self, messages: list[dict[str, str]], model: str, *, stream: bool, think: bool
     ) -> dict[str, Any]:
         num_predict = max(self.num_predict, 2048) if think else self.num_predict
+        temp = 0.6 if think else (0.35 if self.temperature is None else self.temperature)
         return {
             "model": model,
             "messages": messages,
             "stream": stream,
             "think": bool(think),
-            "options": {"num_ctx": self.num_ctx, "num_predict": num_predict},
+            "options": {"num_ctx": self.num_ctx, "num_predict": num_predict, "temperature": temp},
         }
 
     def _build_request(self, payload: dict[str, Any]) -> Request:

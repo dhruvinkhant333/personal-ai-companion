@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-DEFAULT_HINGLISH_PROMPT = "Casual Hinglish conversation in English and Hindi."
+DEFAULT_HINGLISH_PROMPT = "exam, project, Python, code, AI, Data Science, Monday, Tuesday, reminder"
 
 
 def _load_json_dict(path: Path) -> dict[str, Any]:
@@ -33,6 +33,7 @@ class Config:
     num_ctx: int = 4096
     num_predict: int = 512
     timeout_s: int = 120
+    temperature: float = 0.35
     whisper_model: str = ""
     whisper_beam_size: int = 1
     whisper_condition_on_previous_text: bool = False
@@ -53,19 +54,34 @@ class Config:
     ui_theme: str = "midnight"
     ui_layout: str = "split"
     ui_presence: str = "orb"
+    persona_name: str = "Aria"
+    persona_user_name: str = "Leo"
+    persona_gender: str = "female"
+    persona_tone: str = "warm, grounded, natural friend — concise, honest, never robotic or formal"
     knowledge_roots: tuple[Path, ...] = ()
     cloud_url: str = ""
     cloud_api_key: str = ""
     cloud_model: str = ""
 
     def _apply_json_settings(self) -> None:
-        merged: dict[str, dict[str, Any]] = {"voice": {}, "stt": {}, "ui": {}}
+        merged: dict[str, dict[str, Any]] = {"model": {}, "persona": {}, "voice": {}, "stt": {}, "ui": {}}
         for path in (self.workspace_root / "companion.json", self.workspace_root / "data" / "companion.json"):
             data = _load_json_dict(path)
             for section in merged:
                 if isinstance(data.get(section), dict):
                     merged[section].update(data[section])
-        voice, stt, ui = merged["voice"], merged["stt"], merged["ui"]
+        model_cfg, persona, voice, stt, ui = merged["model"], merged["persona"], merged["voice"], merged["stt"], merged["ui"]
+        if isinstance(model_cfg.get("temperature"), (int, float)) and not isinstance(model_cfg.get("temperature"), bool):
+            object.__setattr__(self, "temperature", float(model_cfg["temperature"]))
+        for key, attr in (
+            ("name", "persona_name"),
+            ("user_name", "persona_user_name"),
+            ("tone", "persona_tone"),
+        ):
+            if isinstance(persona.get(key), str) and persona[key].strip():
+                object.__setattr__(self, attr, persona[key].strip())
+        if isinstance(persona.get("gender"), str) and persona["gender"].strip():
+            object.__setattr__(self, "persona_gender", persona["gender"].strip().lower())
         if isinstance(voice.get("provider"), str) and voice["provider"].strip():
             object.__setattr__(self, "voice_provider", voice["provider"].strip().lower())
         if isinstance(voice.get("single_voice"), bool):

@@ -5,10 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 from typing import Any
 
 CATEGORIES = ("preferences", "project", "study", "decisions", "history", "tasks")
+_CATEGORY_ALIASES = {"projects": "project", "goals": "tasks", "personal": "preferences"}
 _TOKEN_RE = re.compile(r"[\w]+", flags=re.UNICODE)
 _SELECT_COLS = "id, category, content, source, created_at"
 
@@ -43,6 +45,14 @@ CREATE TABLE IF NOT EXISTS turns (
     content TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, id);
 """
 
 
@@ -52,6 +62,7 @@ def _utc_now() -> str:
 
 def _validate_category(category: str) -> str:
     normalized = category.strip().lower()
+    normalized = _CATEGORY_ALIASES.get(normalized, normalized)
     if normalized not in CATEGORIES:
         raise ValueError(f"Invalid category {category!r}; expected one of: {', '.join(CATEGORIES)}")
     return normalized
@@ -136,6 +147,59 @@ class MemoryStore:
         cur = conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         conn.commit()
         return cur.rowcount > 0
+
+    def has_memory_verbatim(self, content: str) -> bool:
+        norm = re.sub(r"\s+", " ", content.strip()).lower().rstrip(".,;!")
+        if not norm:
+            return False
+        rows = self._require_conn().execute("SELECT content FROM memories").fetchall()
+        return any(
+            re.sub(r"\s+", " ", str(r["content"]).strip()).lower().rstrip(".,;!") == norm
+            for r in rows
+        )
+
+    @staticmethod
+    def new_session_id() -> str:
+        return f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(4)}"
+
+    def latest_session_id(self) -> str | None:
+        row = self._require_conn().execute(
+            "SELECT session_id FROM chat_messages ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return str(row["session_id"]) if row is not None else None
+
+    def add_chat_message(self, session_id: str, role: str, content: str) -> int:
+        sid = session_id.strip()
+        if not sid:
+            raise ValueError("session_id must not be empty.")
+        conn = self._require_conn()
+        cur = conn.execute(
+            "INSERT INTO chat_messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            (sid, role, content, _utc_now()),
+        )
+        conn.commit()
+        return int(cur.lastrowid or 0)
+
+    def recent_chat_messages(self, session_id: str | None = None, limit: int = 24) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        sid = session_id.strip() if session_id else (self.latest_session_id() or "")
+        if not sid:
+            return []
+        rows = self._require_conn().execute(
+            "SELECT id, session_id, role, content, created_at FROM ("
+            "SELECT id, session_id, role, content, created_at FROM chat_messages "
+            "WHERE session_id = ? ORDER BY id DESC LIMIT ?"
+            ") ORDER BY id ASC",
+            (sid, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_session(self, session_id: str) -> int:
+        conn = self._require_conn()
+        cur = conn.execute("DELETE FROM chat_messages WHERE session_id = ?", (session_id,))
+        conn.commit()
+        return cur.rowcount
 
     def add_turn(self, role: str, content: str) -> int:
         conn = self._require_conn()

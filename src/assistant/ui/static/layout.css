@@ -138,7 +138,26 @@ html, body {
   display: flex; align-items: center; justify-content: space-between;
   padding: 10px 14px; border-bottom: 1px solid var(--border); flex-shrink: 0;
 }
+.panel-actions { display: flex; align-items: center; gap: 6px; }
 .panel-title { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.03em; }
+
+.mem-add-form {
+  display: grid; grid-template-columns: auto 1fr auto; gap: 6px;
+  padding: 8px 10px; border-bottom: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.14); flex-shrink: 0;
+}
+.mem-add-form select,
+.mem-add-form input {
+  min-width: 0; border-radius: 7px; border: 1px solid var(--border-strong);
+  background: rgba(0, 0, 0, 0.25); color: var(--text); font-size: 11.5px; padding: 4px 6px; outline: none;
+}
+.mem-add-form select:focus, .mem-add-form input:focus { border-color: var(--accent); }
+.mem-save-btn {
+  appearance: none; border-radius: 7px; border: 1px solid var(--accent);
+  background: var(--accent-soft); color: var(--accent); font-size: 11.5px; font-weight: 600;
+  padding: 4px 9px; cursor: pointer;
+}
+.mem-save-btn:hover { background: var(--accent); color: var(--accent-ink); }
 
 .icon-btn {
   appearance: none; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.03);
@@ -152,8 +171,18 @@ html, body {
   scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
 }
 .mem-group-label { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; color: var(--accent); margin: 0 0 6px 2px; }
-.mem-card { padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.03); font-size: 12.5px; line-height: 1.45; }
+.mem-card {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; margin-bottom: 6px; border-radius: 10px;
+  border: 1px solid var(--border); background: rgba(255, 255, 255, 0.03); font-size: 12.5px; line-height: 1.45;
+}
 .mem-card:last-child { margin-bottom: 0; }
+.mem-card-text { min-width: 0; flex: 1; word-wrap: break-word; }
+.mem-del-btn {
+  appearance: none; border: 0; background: transparent; color: var(--muted);
+  font-size: 14px; line-height: 1; padding: 0 2px; cursor: pointer; opacity: 0.55; flex-shrink: 0;
+}
+.mem-del-btn:hover, .mem-del-btn:focus-visible { color: var(--danger); opacity: 1; }
 .memory-empty { color: var(--muted); font-size: 12.5px; padding: 10px; }
 
 /* Compact Session / Voice Info Card */
@@ -199,6 +228,23 @@ html, body {
 .kb-details summary { font-family: var(--font-mono); font-size: 11px; color: var(--accent); cursor: pointer; user-select: none; }
 .kb-list { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .kb-list li { font-family: var(--font-mono); font-size: 11px; color: var(--muted); padding: 4px 8px; border-radius: 7px; background: rgba(0, 0, 0, 0.22); border: 1px solid var(--border); }
+
+.memory-hint-chip {
+  align-self: flex-start; max-width: 82%; margin-top: -6px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 6px 10px; border-radius: 10px; border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.035); font-size: 12px; color: var(--muted);
+}
+.memory-hint-text { color: var(--text); }
+.hint-btn {
+  appearance: none; border-radius: 999px; font-size: 11px; font-weight: 600;
+  padding: 3px 10px; cursor: pointer; border: 1px solid var(--border-strong);
+  background: transparent; color: var(--muted);
+}
+.hint-btn:hover { color: var(--text); }
+.hint-btn.save { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.hint-btn.save:hover { background: var(--accent); color: var(--accent-ink); }
+.hint-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* High-contrast Approval Card */
 .approval-card {

@@ -15,6 +15,7 @@ const form = document.getElementById("chat-form");
 const input = document.getElementById("chat-input");
 const sendBtn = document.getElementById("send-btn");
 const statePill = document.getElementById("state-pill");
+const brandName = document.getElementById("brand-name");
 const modelChip = document.getElementById("model-chip");
 const kbChip = document.getElementById("kb-chip");
 const voiceStatus = document.getElementById("voice-status");
@@ -22,7 +23,12 @@ const voiceEngine = document.getElementById("voice-engine");
 const voiceModel = document.getElementById("voice-model");
 const stageInfo = document.getElementById("stage-info");
 const pttBtn = document.getElementById("ptt-btn");
+const newChatBtn = document.getElementById("new-chat-btn");
 const reindexBtn = document.getElementById("reindex-btn");
+const memAddToggle = document.getElementById("mem-add-toggle");
+const memAddForm = document.getElementById("mem-add-form");
+const memAddCat = document.getElementById("mem-add-cat");
+const memAddInput = document.getElementById("mem-add-input");
 const memRefresh = document.getElementById("mem-refresh");
 const memoryList = document.getElementById("memory-list");
 const stage = document.getElementById("presence-stage");
@@ -203,10 +209,125 @@ async function loadMemories() {
       for (const item of items) {
         const card = document.createElement("div");
         card.className = "mem-card";
-        card.textContent = item.content;
+        const text = document.createElement("span");
+        text.className = "mem-card-text";
+        text.textContent = item.content;
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "mem-del-btn";
+        del.title = "Delete memory";
+        del.setAttribute("aria-label", "Delete memory");
+        del.textContent = "×";
+        del.addEventListener("click", () => deleteMemory(item.id));
+        card.append(text, del);
         sec.appendChild(card);
       }
       memoryList.appendChild(sec);
+    }
+  } catch (_e) {}
+}
+
+async function saveMemory(category, content) {
+  inFlightCount += 1;
+  schedulePoll();
+  setTimeout(pollStatus, 80);
+  try {
+    const res = await fetch("/api/memories", {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ category, content }),
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (res.ok && data.ok) {
+      await loadMemories();
+      return { ok: true, data };
+    }
+    return { ok: false, data };
+  } catch (err) {
+    return { ok: false, data: { error: err.message } };
+  } finally {
+    inFlightCount = Math.max(0, inFlightCount - 1);
+    await pollStatus();
+    schedulePoll();
+  }
+}
+
+async function deleteMemory(id) {
+  inFlightCount += 1;
+  schedulePoll();
+  setTimeout(pollStatus, 80);
+  try {
+    const res = await fetch(`/api/memories/${id}`, {
+      method: "DELETE",
+      headers: headers(),
+    });
+    const data = await res.json().catch(() => ({ ok: false }));
+    if (res.ok && data.ok) await loadMemories();
+  } finally {
+    inFlightCount = Math.max(0, inFlightCount - 1);
+    await pollStatus();
+    schedulePoll();
+  }
+}
+
+function renderMemoryHint(category, content) {
+  const chip = document.createElement("div");
+  chip.className = "memory-hint-chip";
+  const label = document.createElement("span");
+  label.textContent = "Remember: ";
+  const text = document.createElement("span");
+  text.className = "memory-hint-text";
+  text.textContent = `"${content}"`;
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "hint-btn save";
+  saveBtn.textContent = "Save";
+  const dismissBtn = document.createElement("button");
+  dismissBtn.type = "button";
+  dismissBtn.className = "hint-btn";
+  dismissBtn.textContent = "Dismiss";
+  saveBtn.addEventListener("click", async () => {
+    saveBtn.disabled = true;
+    dismissBtn.disabled = true;
+    const out = await saveMemory(category, content);
+    if (out.ok) {
+      chip.remove();
+    } else {
+      saveBtn.disabled = false;
+      dismissBtn.disabled = false;
+    }
+  });
+  dismissBtn.addEventListener("click", () => chip.remove());
+  chip.append(label, text, saveBtn, dismissBtn);
+  feed.appendChild(chip);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+function showWelcome() {
+  feed.textContent = "";
+  const w = document.createElement("div");
+  w.className = "welcome-card";
+  const t = document.createElement("p");
+  t.className = "welcome-title";
+  t.textContent = "Ready when you are.";
+  const s = document.createElement("p");
+  s.className = "welcome-sub";
+  s.textContent = "Local-first chat, grounded project search, memory recall, and push-to-talk voice — all running on your machine.";
+  w.append(t, s);
+  feed.appendChild(w);
+}
+
+async function loadHistory() {
+  try {
+    const res = await fetch("/api/history", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const msgs = data.messages || [];
+    if (!msgs.length) return;
+    feed.textContent = "";
+    for (const m of msgs) {
+      const role = m.role === "user" ? "user" : "assistant";
+      addBubble(role, m.content || "");
     }
   } catch (_e) {}
 }
@@ -263,12 +384,16 @@ async function pollStatus() {
     const res = await fetch("/api/status");
     if (!res.ok) return;
     const s = await res.json();
+    if (s.persona?.name && brandName) {
+      brandName.textContent = s.persona.name;
+      document.title = s.persona.name;
+    }
     modelChip.textContent = s.model || "—";
     kbChip.textContent = `KB ${s.kb_count ?? 0}`;
     voiceStatus.textContent = s.voice?.ready ? "" : "no mic";
     voiceEngine.textContent = `${s.voice?.provider || "piper"}${s.voice?.single_voice ? " · single" : ""}`;
     voiceModel.textContent = (s.voice?.model || "—").replace(".onnx", "");
-    lastPace = `${Number(s.voice?.length_scale || 1.0).toFixed(1)}x`;
+    lastPace = s.voice?.rate || `${Number(s.voice?.length_scale || 1.0).toFixed(1)}x`;
     stageInfo.textContent = `${activePresenceMode} · ${lastPace}`;
 
     if (!appliedServerUi && s.ui) {
@@ -289,6 +414,13 @@ async function pollStatus() {
   } catch (_e) {}
 }
 
+function activeLang() {
+  const active = document.querySelector("[data-lang].active");
+  const val = (active?.dataset.lang || voiceLang || "en").toLowerCase();
+  voiceLang = val === "hinglish" ? "hinglish" : "en";
+  return voiceLang;
+}
+
 async function sendChat(message) {
   if (!message || inFlightCount > 0) return;
   inFlightCount += 1;
@@ -298,11 +430,12 @@ async function sendChat(message) {
   addBubble("user", message);
   const assistant = addBubble("assistant", "");
   let fullText = "";
+  const lang = activeLang();
 
   try {
     const res = await fetch("/api/chat", {
       method: "POST", headers: headers(),
-      body: JSON.stringify({ message, think_mode: thinkMode, lang: voiceLang }),
+      body: JSON.stringify({ message, think_mode: thinkMode, lang, language: lang }),
     });
     if (!res.ok || !res.body) {
       const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
@@ -327,6 +460,8 @@ async function sendChat(message) {
         feed.scrollTop = feed.scrollHeight;
       } else if (ev === "confirm") {
         showConfirm(data);
+      } else if (ev === "memory_hint" && data.content) {
+        renderMemoryHint(data.category || "personal", data.content);
       } else if (ev === "error") {
         assistant.wrap.className = "bubble error";
         assistant.body.textContent = data.message || "Error.";
@@ -355,7 +490,8 @@ async function stopVoiceStream() {
   let fullText = "";
 
   try {
-    const res = await fetch("/api/voice/stop", { method: "POST", headers: headers(), body: JSON.stringify({ lang: voiceLang }) });
+    const lang = activeLang();
+    const res = await fetch("/api/voice/stop", { method: "POST", headers: headers(), body: JSON.stringify({ lang, language: lang }) });
     if (!res.ok || !res.body) {
       const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       addBubble("error", errData.error || `HTTP ${res.status}`);
@@ -368,6 +504,8 @@ async function stopVoiceStream() {
         assistant = addBubble("assistant", "Thinking...");
       } else if (ev === "kb" && assistant) {
         attachKbChips(assistant.wrap, data.hits || []);
+      } else if (ev === "memory_hint" && data.content) {
+        renderMemoryHint(data.category || "personal", data.content);
       } else if (ev === "token") {
         if (!assistant) assistant = addBubble("assistant", "");
         fullText += data.text || "";
@@ -397,6 +535,30 @@ async function stopVoiceStream() {
 confirmApprove.addEventListener("click", () => resolveConfirm(true));
 confirmDeny.addEventListener("click", () => resolveConfirm(false));
 memRefresh.addEventListener("click", loadMemories);
+memAddToggle.addEventListener("click", () => {
+  const hidden = memAddForm.classList.toggle("hidden");
+  memAddToggle.setAttribute("aria-expanded", String(!hidden));
+  if (!hidden) memAddInput.focus();
+});
+memAddForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const content = memAddInput.value.trim();
+  const category = memAddCat.value;
+  if (!content) return;
+  const out = await saveMemory(category, content);
+  if (out.ok) {
+    memAddInput.value = "";
+    memAddForm.classList.add("hidden");
+    memAddToggle.setAttribute("aria-expanded", "false");
+  }
+});
+newChatBtn.addEventListener("click", async () => {
+  if (inFlightCount > 0) return;
+  try {
+    const res = await fetch("/api/session/new", { method: "POST", headers: headers(), body: JSON.stringify({}) });
+    if (res.ok) showWelcome();
+  } catch (_e) {}
+});
 
 document.querySelectorAll("[data-theme-btn]").forEach((btn) => btn.addEventListener("click", () => applyTheme(btn.dataset.themeBtn)));
 document.querySelectorAll("[data-presence]").forEach((btn) => btn.addEventListener("click", () => applyPresence(btn.dataset.presence)));
@@ -432,7 +594,8 @@ reindexBtn.addEventListener("click", async () => {
 pttBtn.addEventListener("click", async () => {
   if (!isListening) {
     try {
-      const res = await fetch("/api/voice/start", { method: "POST", headers: headers(), body: JSON.stringify({ lang: voiceLang, language: voiceLang }) });
+      const lang = activeLang();
+      const res = await fetch("/api/voice/start", { method: "POST", headers: headers(), body: JSON.stringify({ lang, language: lang }) });
       const data = await res.json();
       if (!res.ok) { addBubble("error", data.error || "Could not start recording."); return; }
       isListening = true;
@@ -472,5 +635,6 @@ let savedTheme = "midnight";
 try { savedTheme = localStorage.getItem("companion_theme") || "midnight"; } catch (_e) {}
 applyTheme(savedTheme);
 probeAvatar();
+loadHistory();
 loadMemories();
 pollStatus().then(schedulePoll);

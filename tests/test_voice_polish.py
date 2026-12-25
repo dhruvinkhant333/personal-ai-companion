@@ -79,7 +79,7 @@ class TestVoicePolish(unittest.TestCase):
             self.assertIsInstance(default_cfg.whisper_initial_prompt, str)
             prompt_lower = default_cfg.whisper_initial_prompt.lower()
             self.assertTrue(
-                any(k in prompt_lower for k in ("hinglish", "hindi", "namaste", "bhai", "kya", "hai"))
+                any(k in prompt_lower for k in ("exam", "python", "project", "data science"))
             )
 
             turbo_dir = self.tmp / "models" / "whisper" / "large-v3-turbo"

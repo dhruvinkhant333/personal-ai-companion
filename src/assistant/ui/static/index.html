@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="companion-token" content="__COMPANION_TOKEN__" />
-  <title>Personal AI Companion</title>
+  <title>Aria</title>
   <link rel="stylesheet" href="/static/tokens.css" />
   <link rel="stylesheet" href="/static/layout.css" />
 </head>
@@ -13,7 +13,7 @@
     <header class="topbar">
       <div class="topbar-left">
         <span class="brand-dot" aria-hidden="true"></span>
-        <span class="brand-name">Personal AI Companion</span>
+        <span id="brand-name" class="brand-name">Aria</span>
         <span id="state-pill" class="status-pill" data-state="IDLE">Ready</span>
       </div>
       <div class="topbar-right">
@@ -23,6 +23,7 @@
           <button type="button" class="mini-seg active" data-theme-btn="midnight">Midnight</button>
           <button type="button" class="mini-seg" data-theme-btn="warm">Warm</button>
         </div>
+        <button type="button" id="new-chat-btn" class="ghost-btn">New Chat</button>
         <button type="button" id="reindex-btn" class="ghost-btn">Re-index</button>
       </div>
     </header>
@@ -44,8 +45,23 @@
         <section class="memory-panel" aria-label="Saved memories">
           <div class="panel-head">
             <span class="panel-title">Memory</span>
-            <button type="button" id="mem-refresh" class="icon-btn" title="Refresh memories" aria-label="Refresh memories">↻</button>
+            <div class="panel-actions">
+              <button type="button" id="mem-add-toggle" class="icon-btn" title="Add memory" aria-label="Add memory" aria-expanded="false">+</button>
+              <button type="button" id="mem-refresh" class="icon-btn" title="Refresh memories" aria-label="Refresh memories">↻</button>
+            </div>
           </div>
+          <form id="mem-add-form" class="mem-add-form hidden" autocomplete="off">
+            <select id="mem-add-cat" aria-label="Memory category">
+              <option value="preferences">preferences</option>
+              <option value="study">study</option>
+              <option value="project">project</option>
+              <option value="decisions">decisions</option>
+              <option value="history">history</option>
+              <option value="tasks">tasks</option>
+            </select>
+            <input id="mem-add-input" type="text" placeholder="Save a fact..." aria-label="Memory content" />
+            <button type="submit" class="mem-save-btn">Save</button>
+          </form>
           <div id="memory-list" class="memory-list">
             <div class="memory-empty">No saved memories yet.</div>
           </div>

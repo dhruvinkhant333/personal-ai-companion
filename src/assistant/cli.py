@@ -14,35 +14,66 @@ from assistant.permissions.registry import PermissionRegistry
 
 ConfirmFn = Callable[[str], bool]
 
-SYSTEM_PROMPT = (
-    "You are Personal AI Companion (working title), a local-first assistant.\n"
-    "Language & tone:\n"
-    "- Understand English, Roman Hinglish, and occasional Devanagari, but ALWAYS reply in English letters (Roman script). Never output Devanagari unless explicitly asked.\n"
-    "- Match the user's language directly: pure English -> plain English; Hinglish -> natural Roman Hinglish.\n"
-    "- Examples:\n"
-    '  User: bhai list aur dict mein kya farak hai -> List ordered hoti hai (index se access, jaise my_list[0]). Dict key-value pair hota hai (key se access, jaise my_dict["name"]).\n'
-    "  User: yaar samajh nahi aaya -> Koi baat nahi, ek simple example se dekhte hain—kaun sa part confuse kar raha hai?\n"
-    "- Be natural, direct, and concise. No emojis, no robotic greetings, no filler, and never meta-comment on speaking format.\n"
-    '- If a message/transcript looks garbled or nonsensical, reply plainly in one line: "Thik se sunayi nahi diya, dubara bol do."\n'
-    "Tools (code-enforced permissions):\n"
-    "- system_status: {} — RAM, disk, and GPU status\n"
-    "- git_status: {} — git branch, status, and diff stat\n"
-    '- find_files: {"query": "<text>", "path": "."} — search filenames/text\n'
-    '- build_context_pack: {"goal": "<text>"} — write Markdown context pack (confirms)\n'
-    '- recall_memory: {"query": "<text>", "limit": 5} — search saved memories\n'
-    '- save_memory: {"category": "<cat>", "content": "<text>"} — save memory (confirms)\n'
-    '- delete_memory: {"id": <int>} — delete memory by ID (confirms)\n'
-    '- index_knowledge: {"path": "."} — index approved folder into knowledge DB (confirms)\n'
-    '- search_knowledge: {"query": "<text>", "limit": 6} — search indexed project knowledge\n'
-    "When [Project Knowledge] is provided or the user asks about their own project/code, answer strictly from those file:line hits (or call search_knowledge) and never invent libraries or functions.\n"
-    "For a tool call, reply with STRICT raw JSON only (no fences, no extra text):\n"
-    '{"tool": "<name>", "args": {...}}\n'
-    "Otherwise reply briefly in plain text."
-)
+def build_system_prompt(cfg: Config | None = None) -> str:
+    """Build the base system prompt dynamically from persona settings."""
+    name = (cfg.persona_name if cfg else "Aria").strip() or "Aria"
+    user_name = (cfg.persona_user_name if cfg else "Leo").strip() or "Leo"
+    gender = (cfg.persona_gender if cfg else "female").strip().lower()
+    tone = (
+        cfg.persona_tone
+        if cfg
+        else "warm, grounded, natural friend — concise, honest, never robotic or formal"
+    ).strip()
+    if gender == "female":
+        gender_rule = (
+            "- Gender grammar (female persona): In Hindi/Hinglish ALWAYS use feminine self-reference "
+            "(kar rahi hoon, bata sakti hoon, samajh gayi, ready hoon, karti hoon) — "
+            "NEVER masculine forms like kar sakta hoon, kar raha hoon, or rehne wala.\n"
+        )
+    elif gender == "male":
+        gender_rule = (
+            "- Gender grammar (male persona): In Hindi/Hinglish ALWAYS use masculine self-reference "
+            "(kar raha hoon, bata sakta hoon, samajh gaya, ready hoon, karta hoon).\n"
+        )
+    else:
+        gender_rule = ""
+    return (
+        f"You are {name}, a local-first personal AI companion talking with {user_name}.\n"
+        f"Tone: {tone}. Speak like a sharp, supportive companion sitting beside {user_name}.\n"
+        "Language & tone:\n"
+        "- Understand English, Roman Hinglish, and occasional Devanagari, but ALWAYS reply in English letters (Roman script). Never output Devanagari unless explicitly asked.\n"
+        "- Match the user's language directly: pure English -> plain English; Hinglish -> natural Roman Hinglish.\n"
+        f"{gender_rule}"
+        "- NEVER use robotic filler such as \"How may I assist you?\", \"What specific task would you like assistance with?\", or \"As an AI assistant...\".\n"
+        "- Accuracy: Never change facts, days, dates, or names the user stated (if they say Monday, keep Monday). If something is unclear, ask briefly instead of inventing.\n"
+        "- Examples:\n"
+        '  User: bhai list aur dict mein kya farak hai -> List ordered hoti hai (index se access, jaise my_list[0]). Dict key-value pair hota hai (key se access, jaise my_dict["name"]).\n'
+        "  User: yaar samajh nahi aaya -> Koi baat nahi, ek simple example se dekhte hain—kaun sa part confuse kar raha hai?\n"
+        "- Be natural, direct, and concise. No emojis, no robotic greetings, no filler, and never meta-comment on speaking format.\n"
+        '- If a message/transcript looks garbled or nonsensical, reply plainly in one line: "Thik se sunayi nahi diya, dubara bol do."\n'
+        "Tools (code-enforced permissions):\n"
+        "- system_status: {} — RAM, disk, and GPU status\n"
+        "- git_status: {} — git branch, status, and diff stat\n"
+        '- find_files: {"query": "<text>", "path": "."} — search filenames/text\n'
+        '- build_context_pack: {"goal": "<text>"} — write Markdown context pack (confirms)\n'
+        '- recall_memory: {"query": "<text>", "limit": 5} — search saved memories\n'
+        '- save_memory: {"category": "<cat>", "content": "<text>"} — save memory (confirms)\n'
+        '- delete_memory: {"id": <int>} — delete memory by ID (confirms)\n'
+        '- index_knowledge: {"path": "."} — index approved folder into knowledge DB (confirms)\n'
+        '- search_knowledge: {"query": "<text>", "limit": 6} — search indexed project knowledge\n'
+        "When [Project Knowledge] is provided or the user asks about their own project/code, answer strictly from those file:line hits (or call search_knowledge) and never invent libraries or functions.\n"
+        "For a tool call, reply with STRICT raw JSON only (no fences, no extra text):\n"
+        '{"tool": "<name>", "args": {...}}\n'
+        "Otherwise reply briefly in plain text."
+    )
+
+
+SYSTEM_PROMPT = build_system_prompt()
 
 HELP_TEXT = (
     "Commands:\n"
     "  /help                   Show this help message\n"
+    "  /new                    Start a fresh chat session\n"
     "  /status                 Show RAM, disk, and GPU status\n"
     "  /git                    Show git branch, status, and diff stat\n"
     "  /find <query>           Search filenames and small text files\n"
@@ -90,7 +121,7 @@ def build_runtime(config: Config | None = None, confirm_cb: ConfirmFn | None = N
     cfg = config if config is not None else load_config()
     registry = PermissionRegistry(cfg.workspace_root, cfg.audit_log, confirm_cb=confirm_cb if confirm_cb is not None else default_confirm)
     register_default_tools(registry, cfg, memory=memory)
-    return cfg, registry, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s)
+    return cfg, registry, OllamaClient(cfg.endpoint, cfg.model, cfg.num_ctx, cfg.num_predict, cfg.timeout_s, temperature=cfg.temperature)
 
 def parse_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
     """Return (tool, args) if text is a strict raw JSON tool call, else None."""
@@ -138,11 +169,17 @@ def _handle_slash(
     think_state: dict[str, str] | None = None,
     deep_chat_fn: Callable[[str], str] | None = None,
     router: HybridRouter | None = None,
+    session_state: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
     parts = line.split(None, 1)
     cmd, arg = parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
     if cmd in {"/quit", "/exit"}: return True, "Bye."
     if cmd == "/help": return False, HELP_TEXT
+    if cmd == "/new":
+        new_id = memory.new_session_id() if memory is not None else MemoryStore.new_session_id()
+        if session_state is not None:
+            session_state["id"] = new_id
+        return False, f"Started new chat session: {new_id}"
     if cmd in _SIMPLE_CMDS:
         tool, key = _SIMPLE_CMDS[cmd]
         return (False, f"Usage: {cmd} <{key}>") if key and not arg else (False, _format_tool_result(registry.execute(tool, {key: arg} if key else {})))
@@ -235,14 +272,17 @@ def _handle_chat(
     extra_system: str = "",
     think: bool = False,
     cfg: Config | None = None,
+    session_id: str | None = None,
 ) -> str:
+    sid = session_id or memory.latest_session_id() or memory.new_session_id()
     mems = memory.search_memories(text, limit=3)
     mem_block = "\n\nRelevant memories:\n" + "\n".join(f"- [#{m['id']}] ({m['category']}) {m['content']}" for m in mems) if mems else ""
     kb_block = _kb_ground(text, registry, cfg)
     extra_block = f"\n\n{extra_system}" if extra_system else ""
-    sys_msg = SYSTEM_PROMPT + extra_block + mem_block
+    sys_msg = build_system_prompt(cfg) + extra_block + mem_block
     user_msg = f"{kb_block}{text}" if kb_block else text
-    messages = [{"role": "system", "content": sys_msg}, *memory.recent_turns(limit=4), {"role": "user", "content": user_msg}]
+    history = [{"role": m["role"], "content": m["content"]} for m in memory.recent_chat_messages(session_id=sid, limit=12)]
+    messages = [{"role": "system", "content": sys_msg}, *history, {"role": "user", "content": user_msg}]
     state, buf = "pending", []
     def on_token(chunk: str) -> None:
         nonlocal state
@@ -267,7 +307,7 @@ def _handle_chat(
         print(f"[Tool: {call[0]}]", flush=True)
         print(_format_tool_result(registry.execute(call[0], call[1]))); note = f"Ran tool {call[0]}."
     else: note = res.content.strip(); print(note)
-    memory.add_turn("user", text); memory.add_turn("assistant", note)
+    memory.add_chat_message(sid, "user", text); memory.add_chat_message(sid, "assistant", note)
     return note
 
 def main(config: Config | None = None, confirm_cb: ConfirmFn | None = None) -> int:
@@ -275,19 +315,20 @@ def main(config: Config | None = None, confirm_cb: ConfirmFn | None = None) -> i
     cfg = config if config is not None else load_config()
     memory = MemoryStore(cfg.memory_db_path)
     think_state = {"mode": "auto"}
+    session_state = {"id": memory.latest_session_id() or memory.new_session_id()}
     try:
         cfg, registry, client = build_runtime(config=cfg, confirm_cb=confirm_cb, memory=memory)
         router = HybridRouter(cfg, client, registry)
-        chat_fn = lambda t: _handle_chat(t, memory, registry, client, think=should_think(t, think_state["mode"]), cfg=cfg)
-        deep_chat_fn = lambda t: _handle_chat(t, memory, registry, client, think=True, cfg=cfg)
-        voice_chat_fn = lambda t: _handle_chat(t, memory, registry, client, extra_system=_VOICE_REPLY_HINT, think=False, cfg=cfg)
-        print(f"Personal AI Companion (working title) — model: {cfg.model} | Type /help or /quit")
+        chat_fn = lambda t: _handle_chat(t, memory, registry, client, think=should_think(t, think_state["mode"]), cfg=cfg, session_id=session_state["id"])
+        deep_chat_fn = lambda t: _handle_chat(t, memory, registry, client, think=True, cfg=cfg, session_id=session_state["id"])
+        voice_chat_fn = lambda t: _handle_chat(t, memory, registry, client, extra_system=_VOICE_REPLY_HINT, think=False, cfg=cfg, session_id=session_state["id"])
+        print(f"{cfg.persona_name} — model: {cfg.model} | Type /help or /quit")
         while True:
             try: line = input("\n> ").strip()
             except (EOFError, KeyboardInterrupt): print("\nBye."); return 0
             if not line: continue
             if line.startswith("/"):
-                should_exit, output = _handle_slash(line, registry, memory, cfg=cfg, chat_fn=voice_chat_fn, think_state=think_state, deep_chat_fn=deep_chat_fn, router=router)
+                should_exit, output = _handle_slash(line, registry, memory, cfg=cfg, chat_fn=voice_chat_fn, think_state=think_state, deep_chat_fn=deep_chat_fn, router=router, session_state=session_state)
                 if output: print(output)
                 if should_exit: return 0
             else: chat_fn(line)
