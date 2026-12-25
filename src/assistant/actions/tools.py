@@ -17,6 +17,7 @@ from assistant.permissions.registry import (
 )
 
 if TYPE_CHECKING:
+    from assistant.knowledge.index import KnowledgeIndex
     from assistant.memory.store import MemoryStore
 
 _SKIP_DIRS = frozenset({".git", "__pycache__", "data", ".venv", "venv", "node_modules"})
@@ -126,15 +127,27 @@ def _mem_id(args: dict[str, Any]) -> int:
     except (TypeError, ValueError) as exc: raise ValueError("Memory id must be an integer.") from exc
 
 
-def register_default_tools(registry: PermissionRegistry, config: Config, memory: MemoryStore | None = None) -> None:
-    """Register default read/write and memory tools on the given registry."""
+def register_default_tools(
+    registry: PermissionRegistry,
+    config: Config,
+    memory: MemoryStore | None = None,
+    knowledge: KnowledgeIndex | None = None,
+) -> None:
+    """Register default read/write, memory, and knowledge tools on the registry."""
     holder: list[MemoryStore] = [memory] if memory is not None else []
+    kb_holder: list[KnowledgeIndex] = [knowledge] if knowledge is not None else []
 
     def get_mem() -> MemoryStore:
         if not holder:
             from assistant.memory.store import MemoryStore as _MS
             holder.append(_MS(config.memory_db_path))
         return holder[0]
+
+    def get_kb() -> KnowledgeIndex:
+        if not kb_holder:
+            from assistant.knowledge.index import KnowledgeIndex as _KI
+            kb_holder.append(_KI(config.knowledge_db_path, config.knowledge_roots))
+        return kb_holder[0]
 
     def recall(a: dict[str, Any]) -> str:
         q = str(a.get("query") or "").strip()
@@ -158,6 +171,35 @@ def register_default_tools(registry: PermissionRegistry, config: Config, memory:
         mid = _mem_id(a)
         return f"Deleted memory #{mid}." if get_mem().delete_memory(mid) else f"Memory #{mid} not found."
 
+    def _kb_target(a: dict[str, Any]) -> Path:
+        raw = str(a.get("path") or "").strip()
+        p = Path(raw).expanduser() if raw else config.knowledge_roots[0]
+        if not p.is_absolute():
+            p = config.knowledge_roots[0] / p
+        resolved = p.resolve(strict=False)
+        if not any(resolved.is_relative_to(r) for r in config.knowledge_roots):
+            raise PermissionError(f"Path outside approved knowledge roots: {raw or p}")
+        return resolved
+
+    def preview_index(a: dict[str, Any]) -> str:
+        target = _kb_target(a)
+        dest = _rel(config.knowledge_db_path, registry.allowed_root)
+        return f"Index knowledge folder '{_rel(target, registry.allowed_root)}' into '{dest}'."
+
+    def index_kb(a: dict[str, Any]) -> str:
+        stats = get_kb().index_path(_kb_target(a))
+        return f"Indexed: {stats['indexed']}, skipped: {stats['skipped']}, removed: {stats['removed']}, entries: {stats['entries']}."
+
+    def search_kb(a: dict[str, Any]) -> str:
+        q = str(a.get("query") or "").strip()
+        hits = get_kb().search(q, limit=int(a.get("limit", 6))) if q else []
+        if not hits:
+            return "No matching knowledge entries."
+        return "\n".join(
+            f"{h['path']}:{h['line_start']}-{h['line_end']} [{h['symbol']}] — {h['snippet']}"
+            for h in hits
+        )
+
     registry.register("system_status", LEVEL_READ_ONLY, lambda _a: _system_status(config), "Report RAM, disk, and GPU status.")
     registry.register("git_status", LEVEL_READ_ONLY, lambda _a: _git_status(registry.allowed_root), "Report git branch, status, and diff stat.")
     registry.register("find_files", LEVEL_READ_ONLY, lambda a: _find_files(registry, a), "Search filenames and small UTF-8 text files.")
@@ -165,3 +207,5 @@ def register_default_tools(registry: PermissionRegistry, config: Config, memory:
     registry.register("recall_memory", LEVEL_READ_ONLY, recall, "Search saved long-term memories.")
     registry.register("save_memory", LEVEL_CONFIRM_WRITE, save, "Save a long-term memory entry.", preview=preview_save)
     registry.register("delete_memory", LEVEL_CONFIRM_WRITE, delete, "Delete a long-term memory entry by ID.", preview=preview_delete)
+    registry.register("index_knowledge", LEVEL_CONFIRM_WRITE, index_kb, "Index approved folder into local FTS5 knowledge DB.", preview=preview_index)
+    registry.register("search_knowledge", LEVEL_READ_ONLY, search_kb, "Search indexed local project knowledge.")

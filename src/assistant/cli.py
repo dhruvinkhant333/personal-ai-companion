@@ -30,6 +30,9 @@ SYSTEM_PROMPT = (
     '- recall_memory: {"query": "<text>", "limit": 5} — search saved memories\n'
     '- save_memory: {"category": "<cat>", "content": "<text>"} — save memory (confirms)\n'
     '- delete_memory: {"id": <int>} — delete memory by ID (confirms)\n'
+    '- index_knowledge: {"path": "."} — index approved folder into knowledge DB (confirms)\n'
+    '- search_knowledge: {"query": "<text>", "limit": 6} — search indexed project knowledge\n'
+    "When [Project Knowledge] is provided or the user asks about their own project/code, answer strictly from those file:line hits (or call search_knowledge) and never invent libraries or functions.\n"
     "For a tool call, reply with STRICT raw JSON only (no fences, no extra text):\n"
     '{"tool": "<name>", "args": {...}}\n'
     "Otherwise reply briefly in plain text."
@@ -46,6 +49,9 @@ HELP_TEXT = (
     "  /memories [category]    List saved memories with IDs\n"
     "  /recall <query>         Search saved memories\n"
     "  /forget <id>            Delete a memory by ID (confirms)\n"
+    "  /index [path]           Index approved folder into knowledge DB (confirms)\n"
+    "  /kb <query>             Search indexed local project knowledge\n"
+    "  /think [auto|on|off|q]  Set thinking mode or run a one-off deep prompt\n"
     "  /audit                  Show the last 15 audit log entries\n"
     "  /voice                  Show voice tools and model status\n"
     "  /speak <text>           Speak text aloud via local TTS\n"
@@ -53,7 +59,18 @@ HELP_TEXT = (
     "  /quit, /exit            Exit the CLI"
 )
 
-_SIMPLE_CMDS = {"/status": ("system_status", None), "/git": ("git_status", None), "/find": ("find_files", "query"), "/pack": ("build_context_pack", "goal"), "/recall": ("recall_memory", "query")}
+_SIMPLE_CMDS = {"/status": ("system_status", None), "/git": ("git_status", None), "/find": ("find_files", "query"), "/pack": ("build_context_pack", "goal"), "/recall": ("recall_memory", "query"), "/kb": ("search_knowledge", "query")}
+_THINK_CUES = ("debug", "traceback", "why does", "why is", "architecture", "algorithm", "prove", "step by step", "complexity", "tradeoff", "trade-off", "compare")
+
+def should_think(prompt: str, mode: str = "auto") -> bool:
+    """Return True when Ollama thinking mode should be enabled for this prompt."""
+    m = mode.strip().lower()
+    if m == "on":
+        return True
+    if m == "off":
+        return False
+    low = prompt.lower()
+    return len(prompt) > 160 or any(cue in low for cue in _THINK_CUES)
 
 def default_confirm(preview: str) -> bool:
     """Prompt the user to approve a write action."""
@@ -113,6 +130,8 @@ def _handle_slash(
     memory: MemoryStore | None = None,
     cfg: Config | None = None,
     chat_fn: Callable[[str], str] | None = None,
+    think_state: dict[str, str] | None = None,
+    deep_chat_fn: Callable[[str], str] | None = None,
 ) -> tuple[bool, str]:
     parts = line.split(None, 1)
     cmd, arg = parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
@@ -133,6 +152,20 @@ def _handle_slash(
         try: mid = int(arg)
         except ValueError: return False, "Usage: /forget <id> (integer)"
         return False, _format_tool_result(registry.execute("delete_memory", {"id": mid}))
+    if cmd == "/index":
+        return False, _format_tool_result(registry.execute("index_knowledge", {"path": arg} if arg else {}))
+    if cmd == "/think":
+        state = think_state if think_state is not None else {"mode": "auto"}
+        if not arg:
+            return False, f"Think mode: {state['mode']} (options: auto, on, off, or /think <prompt>)"
+        low = arg.lower()
+        if low in {"auto", "on", "off"}:
+            state["mode"] = low
+            return False, f"Think mode set to: {low}"
+        if deep_chat_fn is None:
+            return False, "Deep thinking chat unavailable."
+        deep_chat_fn(arg)
+        return False, ""
     if cmd == "/audit": return False, _format_audit(registry.read_audit(limit=15))
     if cmd in {"/voice", "/speak", "/talk"}:
         if cfg is None: return False, "Voice commands require config."
@@ -153,12 +186,46 @@ _VOICE_REPLY_HINT = (
     'If the transcript is garbled or unclear, reply only: "Thik se sunayi nahi diya, dubara bol do."'
 )
 
-def _handle_chat(text: str, memory: MemoryStore, registry: PermissionRegistry, client: OllamaClient, extra_system: str = "") -> str:
+_PROJECT_CUES = (
+    "project", "repo", "code", "file", "class", "function", "config",
+    "whisper", "piper", "ollama", "memory", "permission", "registry",
+    "cli", "voice", "tts", "stt", "index", "tool", ".py", ".md",
+)
+
+def _kb_ground(text: str, registry: PermissionRegistry, cfg: Config | None) -> str:
+    if cfg is None or not cfg.knowledge_db_path.is_file():
+        return ""
+    low = text.lower()
+    if not any(cue in low for cue in _PROJECT_CUES):
+        return ""
+    res = registry.execute("search_knowledge", {"query": text, "limit": 4})
+    body = str(res.get("result") or "").strip() if res.get("ok") else ""
+    if not body or body == "No matching knowledge entries.":
+        return ""
+    lines = body.splitlines()
+    locs = ", ".join(ln.split(" [", 1)[0] for ln in lines)
+    print(f"[KB: {len(lines)} hits — {locs}]", flush=True)
+    return (
+        f"[Project Knowledge]\n{body}\n\n"
+        "Answer strictly from these project code excerpts and cite the file paths; do not give generic textbook advice.\n\n"
+    )
+
+def _handle_chat(
+    text: str,
+    memory: MemoryStore,
+    registry: PermissionRegistry,
+    client: OllamaClient,
+    extra_system: str = "",
+    think: bool = False,
+    cfg: Config | None = None,
+) -> str:
     mems = memory.search_memories(text, limit=3)
     mem_block = "\n\nRelevant memories:\n" + "\n".join(f"- [#{m['id']}] ({m['category']}) {m['content']}" for m in mems) if mems else ""
+    kb_block = _kb_ground(text, registry, cfg)
     extra_block = f"\n\n{extra_system}" if extra_system else ""
     sys_msg = SYSTEM_PROMPT + extra_block + mem_block
-    messages = [{"role": "system", "content": sys_msg}, *memory.recent_turns(limit=4), {"role": "user", "content": text}]
+    user_msg = f"{kb_block}{text}" if kb_block else text
+    messages = [{"role": "system", "content": sys_msg}, *memory.recent_turns(limit=4), {"role": "user", "content": user_msg}]
     state, buf = "pending", []
     def on_token(chunk: str) -> None:
         nonlocal state
@@ -169,12 +236,18 @@ def _handle_chat(text: str, memory: MemoryStore, registry: PermissionRegistry, c
         if state == "json" or not (stripped := (combined := "".join(buf)).lstrip()): return
         state = "json" if stripped.startswith("{") else "stream"
         if state == "stream": print(combined, end="", flush=True); buf.clear()
-    res: OllamaResult = client.chat_stream(messages, think=False, on_token=on_token)
+    on_thinking = (lambda: print("[Thinking...]", flush=True)) if think else None
+    res: OllamaResult = client.chat_stream(messages, think=think, on_token=on_token, on_thinking=on_thinking)
+    if think and res.ok and not res.content.strip():
+        print("[Thinking budget hit — retrying direct answer]", flush=True)
+        state = "pending"; buf.clear()
+        res = client.chat_stream(messages, think=False, on_token=on_token)
     if not res.ok:
         print(f"{'\n' if state == 'stream' else ''}[offline/error] {res.error or 'model request failed'}")
         return ""
     if state == "stream": print(); note = res.content.strip()
     elif (call := parse_tool_call(res.content)) is not None:
+        print(f"[Tool: {call[0]}]", flush=True)
         print(_format_tool_result(registry.execute(call[0], call[1]))); note = f"Ran tool {call[0]}."
     else: note = res.content.strip(); print(note)
     memory.add_turn("user", text); memory.add_turn("assistant", note)
@@ -184,17 +257,19 @@ def main(config: Config | None = None, confirm_cb: ConfirmFn | None = None) -> i
     """Run the interactive terminal loop."""
     cfg = config if config is not None else load_config()
     memory = MemoryStore(cfg.memory_db_path)
+    think_state = {"mode": "auto"}
     try:
         cfg, registry, client = build_runtime(config=cfg, confirm_cb=confirm_cb, memory=memory)
-        chat_fn = lambda t: _handle_chat(t, memory, registry, client)
-        voice_chat_fn = lambda t: _handle_chat(t, memory, registry, client, extra_system=_VOICE_REPLY_HINT)
+        chat_fn = lambda t: _handle_chat(t, memory, registry, client, think=should_think(t, think_state["mode"]), cfg=cfg)
+        deep_chat_fn = lambda t: _handle_chat(t, memory, registry, client, think=True, cfg=cfg)
+        voice_chat_fn = lambda t: _handle_chat(t, memory, registry, client, extra_system=_VOICE_REPLY_HINT, think=False, cfg=cfg)
         print(f"Personal AI Companion (working title) — model: {cfg.model} | Type /help or /quit")
         while True:
             try: line = input("\n> ").strip()
             except (EOFError, KeyboardInterrupt): print("\nBye."); return 0
             if not line: continue
             if line.startswith("/"):
-                should_exit, output = _handle_slash(line, registry, memory, cfg=cfg, chat_fn=voice_chat_fn)
+                should_exit, output = _handle_slash(line, registry, memory, cfg=cfg, chat_fn=voice_chat_fn, think_state=think_state, deep_chat_fn=deep_chat_fn)
                 if output: print(output)
                 if should_exit: return 0
             else: chat_fn(line)

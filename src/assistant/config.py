@@ -29,6 +29,7 @@ class Config:
     whisper_initial_prompt: str = DEFAULT_HINGLISH_PROMPT
     en_voice_model: str = "en_US-lessac-medium.onnx"
     hi_voice_model: str = "hi_IN-priyamvada-medium.onnx"
+    knowledge_roots: tuple[Path, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.whisper_model:
@@ -41,6 +42,23 @@ class Config:
             else:
                 resolved = "small"
             object.__setattr__(self, "whisper_model", resolved)
+        if not self.knowledge_roots:
+            raw_roots = os.environ.get("COMPANION_KNOWLEDGE_ROOTS", "").strip()
+            if raw_roots:
+                roots = tuple(
+                    dict.fromkeys(
+                        Path(p.strip()).expanduser().resolve(strict=False)
+                        for p in raw_roots.split(",")
+                        if p.strip()
+                    )
+                )
+            else:
+                roots = (self.workspace_root.resolve(strict=False),)
+            object.__setattr__(self, "knowledge_roots", roots)
+
+    @property
+    def allowed_root(self) -> Path:
+        return self.workspace_root
 
     @property
     def data_dir(self) -> Path:
@@ -57,6 +75,10 @@ class Config:
     @property
     def memory_db_path(self) -> Path:
         return self.data_dir / "memory.db"
+
+    @property
+    def knowledge_db_path(self) -> Path:
+        return self.data_dir / "knowledge.db"
 
     @property
     def voice_models_dir(self) -> Path:

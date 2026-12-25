@@ -61,15 +61,14 @@ class OllamaClient:
     def _build_payload(
         self, messages: list[dict[str, str]], model: str, *, stream: bool, think: bool
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
+        num_predict = max(self.num_predict, 2048) if think else self.num_predict
+        return {
             "model": model,
             "messages": messages,
             "stream": stream,
-            "options": {"num_ctx": self.num_ctx, "num_predict": self.num_predict},
+            "think": bool(think),
+            "options": {"num_ctx": self.num_ctx, "num_predict": num_predict},
         }
-        if not think:
-            payload["think"] = False
-        return payload
 
     def _build_request(self, payload: dict[str, Any]) -> Request:
         body = json.dumps(payload).encode("utf-8")
@@ -95,15 +94,29 @@ class OllamaClient:
             return _extract_content(json.loads(resp.read().decode("utf-8")))
 
     def _stream_chat(
-        self, payload: dict[str, Any], on_token: Callable[[str], None] | None
+        self,
+        payload: dict[str, Any],
+        on_token: Callable[[str], None] | None,
+        on_thinking: Callable[[], None] | None = None,
     ) -> str:
         chunks: list[str] = []
+        notified_think = False
         with urlopen(self._build_request(payload), timeout=self.timeout_s) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8").strip()
                 if not line:
                     continue
                 chunk = json.loads(line)
+                msg = chunk.get("message") if isinstance(chunk, dict) else None
+                if (
+                    on_thinking is not None
+                    and not notified_think
+                    and not chunks
+                    and isinstance(msg, dict)
+                    and msg.get("thinking")
+                ):
+                    notified_think = True
+                    on_thinking()
                 token = _extract_content(chunk)
                 if token:
                     chunks.append(token)
@@ -149,8 +162,11 @@ class OllamaClient:
         model: str | None = None,
         think: bool = False,
         on_token: Callable[[str], None] | None = None,
+        on_thinking: Callable[[], None] | None = None,
     ) -> OllamaResult:
         """Stream NDJSON chat tokens from the local Ollama endpoint."""
         m = model or self.model
         payload = self._build_payload(messages, m, stream=True, think=think)
-        return self._execute(payload, m, lambda p: self._stream_chat(p, on_token))
+        return self._execute(
+            payload, m, lambda p: self._stream_chat(p, on_token, on_thinking)
+        )
