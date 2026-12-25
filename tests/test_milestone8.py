@@ -469,7 +469,7 @@ class TestMilestone8(unittest.TestCase):
             with (
                 patch("assistant.voice.audio._stop_process"),
                 patch("assistant.voice.stt.transcribe_wav", return_value=("kya haal hai", "hi")),
-                patch("assistant.voice.providers.edge_provider.stream_edge_to_pwcat", return_value=15.0) as mock_edge,
+                patch("assistant.voice.providers.edge_provider.stream_edge_chunks_to_pwcat", return_value=(15.0, [])) as mock_edge,
                 patch.object(srv.bridge, "_prep_sentence") as mock_prep,
             ):
                 c1 = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -491,7 +491,7 @@ class TestMilestone8(unittest.TestCase):
             with (
                 patch("assistant.voice.audio._stop_process"),
                 patch("assistant.voice.stt.transcribe_wav", return_value=("namaste", "hi")),
-                patch("assistant.voice.providers.edge_provider.stream_edge_to_pwcat", side_effect=RuntimeError("network down")),
+                patch("assistant.voice.providers.edge_provider.stream_edge_chunks_to_pwcat", side_effect=RuntimeError("network down")),
                 patch("assistant.voice.tts.synthesize_pcm", return_value=(b"\x01\x00" * 16, 22050, 2, 1)) as mock_fb_synth,
                 patch("assistant.voice.audio.play_pcm_stream", side_effect=lambda it, *a, **kw: list(it)) as mock_play,
                 patch("sys.stderr", stderr_buf),

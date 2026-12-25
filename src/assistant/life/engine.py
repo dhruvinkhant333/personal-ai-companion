@@ -12,6 +12,7 @@ from typing import Any, Callable
 from urllib.parse import quote
 
 from assistant.config import DEFAULT_LIFE_ROUTINES, DEFAULT_LIFE_WORLDS, Config
+from assistant.entities.registry import EntityRegistry
 
 _SAFE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,48}$")
 
@@ -133,14 +134,17 @@ def _safe_scene_json(folder: Path) -> dict[str, Any]:
 class LifeEngine:
     """Computes Aria's current world, interactive anchor, and ambient routine state."""
 
-    def __init__(self, cfg: Config, now_fn: Callable[[], datetime] | None = None) -> None:
+    def __init__(self, cfg: Config, now_fn: Callable[[], datetime] | None = None, entities: EntityRegistry | None = None) -> None:
         self.cfg = cfg
         self._now_fn = now_fn or datetime.now
         self._lock = threading.Lock()
+        self.entities = entities if entities is not None else EntityRegistry(cfg.data_dir)
         init_mode = (getattr(cfg, "life_mode", "auto") or "auto").strip().lower()
         self.mode = init_mode if init_mode in {"auto", "manual"} else "auto"
         self.place_id = (getattr(cfg, "life_place", "home") or "home").strip().lower()
         self.anchor_id: str | None = None
+        self.active_speaker: str = "aria"
+        self._portal_visitors: dict[str, dict[str, Any]] = {}
         self.hidden_places: set[str] = {str(p).strip().lower() for p in getattr(cfg, "life_hidden_places", ()) if str(p).strip()}
         self.folders_only: bool = bool(getattr(cfg, "life_folders_only", False))
         self._idle_since: float = time.monotonic()
@@ -335,8 +339,135 @@ class LifeEngine:
             self.mode = "manual"
             self.place_id = raw_p
             self.anchor_id = chosen
+            self._portal_visitors.clear()
         self._record_habit(raw_p, chosen)
         return self.world_payload()
+
+    def _free_anchor(self, place: dict[str, Any], used_ids: set[str], prefer: str | None = None) -> dict[str, Any]:
+        anchors = place.get("anchors") or []
+        if prefer:
+            hit = next((a for a in anchors if a["id"] == prefer), None)
+            if hit is not None:
+                return hit
+        for a in anchors:
+            if a["id"] not in used_ids:
+                return a
+        return anchors[0] if anchors else {"id": "center", "label": "Center", "x": 0.45, "y": 0.72, "activity": "visiting nearby"}
+
+    def _build_occupants(self, place: dict[str, Any], host_anchor: dict[str, Any]) -> list[dict[str, Any]]:
+        with self._lock:
+            speaker = self.active_speaker
+            visitors = dict(self._portal_visitors)
+        all_ents = {e["id"]: e for e in self.entities.list_entities()}
+        pid = place["id"]
+        # Pick native host entity (active speaker if native, else first native companion, else aria/first)
+        native_ids = [eid for eid, ent in all_ents.items() if pid in ent.get("home_worlds", []) and ent["kind"] != "pet"]
+        if speaker in native_ids:
+            host_id = speaker
+        elif native_ids:
+            host_id = native_ids[0]
+        else:
+            host_id = "aria" if "aria" in all_ents else next(iter(all_ents), "aria")
+        host_ent = all_ents.get(host_id) or {"id": "aria", "name": "Aria", "kind": "companion", "theme_preset": {"accent": "amber"}, "avatar_url": None}
+        occs: list[dict[str, Any]] = [{
+            "entity_id": host_ent["id"],
+            "name": host_ent["name"],
+            "kind": host_ent["kind"],
+            "anchor_id": host_anchor["id"],
+            "anchor_label": host_anchor["label"],
+            "x": host_anchor.get("x", 0.31),
+            "y": host_anchor.get("y", 0.72),
+            "activity": _human_activity(host_anchor.get("activity"), label=host_anchor.get("label", "")),
+            "origin": "native",
+            "accent": host_ent.get("theme_preset", {}).get("accent", "amber"),
+            "avatar_url": host_ent.get("avatar_url"),
+        }]
+        used = {host_anchor["id"]}
+        for vid, vmeta in visitors.items():
+            if len(occs) >= 3 or vid == host_ent["id"]:
+                continue
+            vent = all_ents.get(vid)
+            if vent is None:
+                continue
+            va = self._free_anchor(place, used, prefer=vmeta.get("anchor_id"))
+            used.add(va["id"])
+            occs.append({
+                "entity_id": vent["id"],
+                "name": vent["name"],
+                "kind": vent["kind"],
+                "anchor_id": va["id"],
+                "anchor_label": va["label"],
+                "x": va.get("x", 0.46),
+                "y": va.get("y", 0.72),
+                "activity": _human_activity(va.get("activity"), label=va.get("label", "")) if vent["kind"] != "pet" else f"curling up near the {va['label'].lower()}",
+                "origin": "portal",
+                "accent": vent.get("theme_preset", {}).get("accent", "cyan"),
+                "avatar_url": vent.get("avatar_url"),
+            })
+        return occs
+
+    def portal_bring(self, entity_id: str, anchor_id: str | None = None) -> dict[str, Any]:
+        """Bring a companion or pet into the current world via portal (max 3 occupants)."""
+        ent = self.entities.get(entity_id)
+        if ent is None:
+            raise ValueError(f"Unknown entity '{entity_id}'.")
+        eid = ent["id"]
+        places = self._discover_places()
+        slot = time_slot_for_hour(self._now_fn().hour)
+        _mode, place, host_anchor = self._resolve_active(slot, places)
+        current_occs = self._build_occupants(place, host_anchor)
+        if any(o["entity_id"] == eid for o in current_occs):
+            with self._lock:
+                self.active_speaker = eid
+            return {"portal_fx": {"type": "in", "entity_id": eid, "anchor_id": next(o["anchor_id"] for o in current_occs if o["entity_id"] == eid)}, **self.world_payload()}
+        used = {o["anchor_id"] for o in current_occs}
+        target_anchor = self._free_anchor(place, used, prefer=anchor_id)
+        with self._lock:
+            if len(self._portal_visitors) >= 2:
+                # Evict oldest visitor to respect 3-occupant cap
+                self._portal_visitors.pop(next(iter(self._portal_visitors)), None)
+            self._portal_visitors[eid] = {"anchor_id": target_anchor["id"]}
+            self.active_speaker = eid
+        return {"portal_fx": {"type": "in", "entity_id": eid, "anchor_id": target_anchor["id"]}, **self.world_payload()}
+
+    def portal_dismiss(self, entity_id: str) -> dict[str, Any]:
+        """Send a visiting portal entity back home."""
+        eid = str(entity_id or "").strip().lower()
+        places = self._discover_places()
+        slot = time_slot_for_hour(self._now_fn().hour)
+        _mode, place, host_anchor = self._resolve_active(slot, places)
+        cur_occs = self._build_occupants(place, host_anchor)
+        hit = next((o for o in cur_occs if o["entity_id"] == eid), None)
+        with self._lock:
+            self._portal_visitors.pop(eid, None)
+            if self.active_speaker == eid:
+                self.active_speaker = "aria"
+        fx = {"type": "out", "entity_id": eid, "anchor_id": hit["anchor_id"] if hit else host_anchor["id"]}
+        return {"portal_fx": fx, **self.world_payload()}
+
+    def summon_entity(self, entity_id: str, switch_world: bool = True) -> dict[str, Any]:
+        """Switch active speaker to entity_id; optionally switch to their home world."""
+        ent = self.entities.get(entity_id)
+        if ent is None:
+            raise ValueError(f"Unknown entity '{entity_id}'.")
+        eid = ent["id"]
+        if not switch_world:
+            return self.portal_bring(eid)
+        places = self._discover_places()
+        target_place = next((w for w in ent.get("home_worlds", []) if w in places), None)
+        if target_place is None:
+            slot = time_slot_for_hour(self._now_fn().hour)
+            _m, cur_p, _a = self._resolve_active(slot, places)
+            target_place = cur_p["id"]
+        with self._lock:
+            self.active_speaker = eid
+            self.mode = "manual"
+            self.place_id = target_place
+            self.anchor_id = places[target_place]["anchors"][0]["id"]
+            self._portal_visitors.clear()
+        self._record_habit(target_place, self.anchor_id or "", )
+        payload = self.world_payload()
+        return {"portal_fx": {"type": "in", "entity_id": eid, "anchor_id": payload["life"]["anchor_id"]}, **payload}
 
     def interact(self, anchor_id: str) -> dict[str, Any]:
         """Move Aria to an interactive object anchor inside the current place."""
@@ -459,28 +590,48 @@ class LifeEngine:
         }
 
     def world_payload(self, interaction_state: str = "idle") -> dict[str, Any]:
-        """Return full multi-world state for GET /api/world."""
+        """Return full multi-world & multi-occupant state for GET /api/world."""
         snap = self.snapshot(interaction_state=interaction_state)
+        places = self.list_places()
+        place = next((p for p in places if p["id"] == snap["place_id"]), places[0])
+        host_anchor = next((a for a in place["anchors"] if a["id"] == snap["anchor_id"]), place["anchors"][0])
+        occupants = self._build_occupants(place, host_anchor)
         with self._lock:
             hidden = sorted(self.hidden_places)
             folders_only = self.folders_only
+            active_speaker = self.active_speaker
         return {
             "mode": snap["mode"],
             "life": snap,
-            "places": self.list_places(),
+            "places": places,
             "hidden_places": hidden,
             "folders_only": folders_only,
+            "active_speaker": active_speaker,
+            "occupants": occupants,
+            "entities": self.entities.list_entities(),
         }
 
-    def prompt_note(self, interaction_state: str = "idle") -> str:
-        """Return a crisp 1-line ambient awareness note for the system prompt."""
+    def prompt_note(self, interaction_state: str = "idle", entity: dict[str, Any] | None = None) -> str:
+        """Return a crisp spatial + multi-occupant awareness note for the active entity."""
         if not self.cfg.life_enabled:
             return ""
-        snap = self.snapshot(interaction_state=interaction_state)
+        payload = self.world_payload(interaction_state=interaction_state)
+        snap = payload["life"]
+        place = next((p for p in payload["places"] if p["id"] == snap["place_id"]), None)
+        objs = ", ".join(a["label"] for a in (place.get("anchors", []) if place else [])) or "none"
+        me_id = (entity or {}).get("id") or payload["active_speaker"]
+        others = [
+            f"{o['name']} ({o['kind']}, {o['origin']}, at {o['anchor_label']})"
+            for o in payload["occupants"]
+            if o["entity_id"] != me_id
+        ]
+        others_str = "; ".join(others) if others else "alone"
+        desc = f" — {place['description']}" if place and place.get("description") else ""
         return (
             f"Ambient context ({snap['local_time']}, {snap['time_slot']}): "
-            f"You are currently at the {snap['place_label']}, {snap['activity']} "
+            f"You are currently at the {snap['place_label']}{desc}, {snap['activity']} "
             f"({snap['lighting']}, mood: {snap['mood']}). "
-            "Mention it naturally ONLY if asked what you're doing, where you are, or during casual chat; "
-            "never force it into coding or technical answers."
+            f"Visible objects: {objs}. Also present in the room: {others_str}. "
+            "Mention objects or visiting companions naturally ONLY if asked what you're doing, "
+            "where you are, or during casual chat; stay true to your own persona and never force it into coding or technical answers."
         )

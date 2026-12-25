@@ -110,8 +110,12 @@ class TestMilestone9E(unittest.TestCase):
         finally:
             mem.close()
 
-        # Verify UI WAITING_APPROVAL modal triggers on 'ask' app via chat
+        # Verify UI WAITING_APPROVAL modal triggers on 'ask' app via chat (offline mock LLM)
         self.srv.bridge.confirm_timeout_s = 3.0
+        self.srv.bridge._client_override = MagicMock(
+            model="qwen3.5:4b",
+            chat_stream=lambda *_a, **_kw: OllamaResult(ok=True, content="Opened browser.", model="qwen3.5:4b"),
+        )
         with patch("assistant.actions.desktop.shutil.which", return_value="/usr/bin/brave-browser"), \
              patch("assistant.actions.desktop.subprocess.Popen", return_value=MagicMock(pid=2222)):
             box: dict[str, bytes] = {}

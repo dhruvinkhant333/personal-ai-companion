@@ -253,6 +253,7 @@ def play_pcm_stream(
     channels: int = 1,
     lead_silence_ms: int = 150,
     stop_event: threading.Event | None = None,
+    on_start: Callable[[], None] | None = None,
 ) -> None:
     """Stream raw s16 PCM chunks via pw-cat with single startup lead silence (fallback: pw-play)."""
     silence = b"\x00" * (max(0, int(sample_rate * lead_silence_ms / 1000)) * max(1, channels) * 2)
@@ -281,6 +282,12 @@ def play_pcm_stream(
                     if silence:
                         proc.stdin.write(silence)
                     wrote_lead = True
+                    proc.stdin.write(chunk)
+                    proc.stdin.flush()
+                    if on_start is not None:
+                        try: on_start()
+                        except Exception: pass
+                    continue
                 proc.stdin.write(chunk)
                 proc.stdin.flush()
             try:
@@ -325,6 +332,9 @@ def play_pcm_stream(
             wf.setsampwidth(2)
             wf.setframerate(sample_rate)
             wf.writeframes(silence + bytes(pcm_all))
+        if on_start is not None:
+            try: on_start()
+            except Exception: pass
         play_wav(tmp_path, stop_event=eff_stop)
     finally:
         if tmp_path is not None:

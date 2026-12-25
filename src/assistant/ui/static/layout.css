@@ -146,6 +146,52 @@ button, input, textarea, select {
 .hud-top { display: flex; flex-direction: column; gap: 2px; }
 .hud-identity { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .brand-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.brand-dot[data-accent="amber"] { background: #f5b95f; }
+.brand-dot[data-accent="cyan"] { background: #67e8f9; }
+.brand-dot[data-accent="peach"] { background: #fda4af; }
+.entity-quick-bar { display: inline-flex; align-items: center; gap: 4px; margin-left: 2px; }
+.ent-dot-btn {
+  appearance: none; border: 1px solid var(--glass-border-soft); background: rgba(255, 255, 255, 0.08);
+  color: var(--muted); font-size: 10.5px; padding: 2px 7px; border-radius: 999px; cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+.ent-dot-btn:hover { color: var(--text); border-color: var(--glass-border); }
+.ent-dot-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+/* Multi-occupant presence badges & portal ripple animation */
+.occupant-layer { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.occupant-badge {
+  position: absolute; transform: translate(-50%, -100%);
+  display: inline-flex; flex-direction: column; align-items: center; gap: 4px;
+  transition: left 560ms cubic-bezier(0.22, 1, 0.36, 1), top 560ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.occupant-aura {
+  width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  border: 1.5px solid rgba(255, 255, 255, 0.35); background: rgba(12, 16, 28, 0.42);
+  font-size: 13px; color: var(--text); animation: occFloat 4.2s ease-in-out infinite;
+}
+.occupant-aura[data-accent="amber"] { border-color: #f5b95f; box-shadow: 0 0 18px rgba(245, 185, 95, 0.28); }
+.occupant-aura[data-accent="cyan"] { border-color: #67e8f9; box-shadow: 0 0 18px rgba(103, 232, 249, 0.28); }
+.occupant-aura[data-accent="peach"] { border-color: #fda4af; box-shadow: 0 0 18px rgba(253, 164, 175, 0.28); }
+.occupant-avatar { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; border: 1.5px solid rgba(255, 255, 255, 0.4); }
+.occupant-name {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+  background: rgba(10, 14, 24, 0.68); border: 1px solid rgba(255, 255, 255, 0.18); color: var(--text); white-space: nowrap;
+}
+@keyframes occFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+
+.portal-ring {
+  position: absolute; z-index: 4; width: 28px; height: 28px; border-radius: 50%;
+  transform: translate(-50%, -50%); pointer-events: none;
+  border: 2px solid #67e8f9; box-shadow: 0 0 22px rgba(103, 232, 249, 0.55);
+  animation: portalExpand 850ms ease-out forwards;
+}
+.portal-ring[data-fx="out"] { border-color: #f5b95f; animation-direction: reverse; }
+@keyframes portalExpand {
+  0% { width: 12px; height: 12px; opacity: 0.95; }
+  60% { width: 112px; height: 112px; opacity: 0.72; }
+  100% { width: 148px; height: 148px; opacity: 0; }
+}
 .brand-name { font-weight: 650; font-size: 14.5px; letter-spacing: 0.01em; }
 .life-subtitle { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 560px; }
 

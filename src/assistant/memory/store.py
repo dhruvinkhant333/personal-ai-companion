@@ -184,6 +184,11 @@ class MemoryStore:
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(_SCHEMA_SQL)
+        # Non-destructive Milestone 9F entity_id migration (memories remain shared).
+        for tbl in ("chat_messages", "episodes", "lessons", "place_habits"):
+            cols = {str(r["name"]) for r in self._conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+            if "entity_id" not in cols:
+                self._conn.execute(f"ALTER TABLE {tbl} ADD COLUMN entity_id TEXT NOT NULL DEFAULT 'aria'")
         self._conn.commit()
 
     def add_memory(self, category: str, content: str, source: str = "user") -> dict[str, Any]:
@@ -262,14 +267,15 @@ class MemoryStore:
         ).fetchone()
         return str(row["session_id"]) if row is not None else None
 
-    def add_chat_message(self, session_id: str, role: str, content: str) -> int:
+    def add_chat_message(self, session_id: str, role: str, content: str, entity_id: str = "aria") -> int:
         sid = session_id.strip()
         if not sid:
             raise ValueError("session_id must not be empty.")
+        eid = str(entity_id or "aria").strip().lower() or "aria"
         conn = self._require_conn()
         cur = conn.execute(
-            "INSERT INTO chat_messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-            (sid, role, content, _utc_now()),
+            "INSERT INTO chat_messages (session_id, role, content, created_at, entity_id) VALUES (?, ?, ?, ?, ?)",
+            (sid, role, content, _utc_now(), eid),
         )
         conn.commit()
         return int(cur.lastrowid or 0)
@@ -281,8 +287,8 @@ class MemoryStore:
         if not sid:
             return []
         rows = self._require_conn().execute(
-            "SELECT id, session_id, role, content, created_at FROM ("
-            "SELECT id, session_id, role, content, created_at FROM chat_messages "
+            "SELECT id, session_id, role, content, created_at, entity_id FROM ("
+            "SELECT id, session_id, role, content, created_at, entity_id FROM chat_messages "
             "WHERE session_id = ? ORDER BY id DESC LIMIT ?"
             ") ORDER BY id ASC",
             (sid, limit),
@@ -353,14 +359,14 @@ class MemoryStore:
 
     def get_episode(self, session_id: str) -> dict[str, Any] | None:
         row = self._require_conn().execute(
-            "SELECT id, session_id, summary, mood, topics, last_message_id, created_at "
+            "SELECT id, session_id, summary, mood, topics, last_message_id, created_at, entity_id "
             "FROM episodes WHERE session_id = ?",
             (session_id.strip(),),
         ).fetchone()
         return dict(row) if row is not None else None
 
     def upsert_episode(
-        self, session_id: str, summary: str, mood: str, topics: str | list[str], last_message_id: int
+        self, session_id: str, summary: str, mood: str, topics: str | list[str], last_message_id: int, entity_id: str = "aria"
     ) -> dict[str, Any]:
         sid = session_id.strip()
         clean_sum = " ".join(str(summary or "").split())
@@ -368,30 +374,68 @@ class MemoryStore:
             raise ValueError("session_id and summary must not be empty.")
         clean_mood = " ".join(str(mood or "").split())
         clean_topics = ", ".join(str(t).strip() for t in topics if str(t).strip()) if isinstance(topics, list) else str(topics or "").strip()
+        eid = str(entity_id or "aria").strip().lower() or "aria"
         created_at = _utc_now()
         conn = self._require_conn()
         with conn:
             conn.execute(
-                "INSERT INTO episodes (session_id, summary, mood, topics, last_message_id, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?) "
+                "INSERT INTO episodes (session_id, summary, mood, topics, last_message_id, created_at, entity_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(session_id) DO UPDATE SET "
                 "summary=excluded.summary, mood=excluded.mood, topics=excluded.topics, "
-                "last_message_id=excluded.last_message_id, created_at=excluded.created_at",
-                (sid, clean_sum, clean_mood, clean_topics, int(last_message_id), created_at),
+                "last_message_id=excluded.last_message_id, created_at=excluded.created_at, entity_id=excluded.entity_id",
+                (sid, clean_sum, clean_mood, clean_topics, int(last_message_id), created_at, eid),
             )
         ep = self.get_episode(sid)
         assert ep is not None
         return ep
 
-    def recent_episodes(self, limit: int = 5) -> list[dict[str, Any]]:
+    def recent_episodes(self, limit: int = 5, entity_id: str | None = None) -> list[dict[str, Any]]:
         if limit <= 0:
             return []
-        rows = self._require_conn().execute(
-            "SELECT id, session_id, summary, mood, topics, last_message_id, created_at "
-            "FROM episodes ORDER BY id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
+        if entity_id:
+            eid = entity_id.strip().lower()
+            rows = self._require_conn().execute(
+                "SELECT id, session_id, summary, mood, topics, last_message_id, created_at, entity_id "
+                "FROM episodes WHERE entity_id = ? ORDER BY id DESC LIMIT ?",
+                (eid, limit),
+            ).fetchall()
+        else:
+            rows = self._require_conn().execute(
+                "SELECT id, session_id, summary, mood, topics, last_message_id, created_at, entity_id "
+                "FROM episodes ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
         return [dict(r) for r in rows]
+
+    def search_cross_agent_episode(self, query_text: str, exclude_entity_id: str, limit: int = 1) -> dict[str, Any] | None:
+        if limit <= 0:
+            return None
+        excl = str(exclude_entity_id or "aria").strip().lower()
+        cleaned = re.sub(r"\s+", " ", str(query_text or "").strip()).lower().rstrip("!.?,")
+        if not cleaned or cleaned in _TRIVIAL_QUERIES:
+            return None
+        tokens = [t for t in _TOKEN_RE.findall(cleaned) if len(t) >= 2 and t not in _STOPWORDS and t not in _TRIVIAL_QUERIES]
+        conn = self._require_conn()
+        if sum(len(t) for t in tokens) >= 3:
+            fts_q = " OR ".join(f'"{t}"' for t in dict.fromkeys(tokens))
+            row = conn.execute(
+                "SELECT e.id, e.session_id, e.summary, e.mood, e.topics, e.last_message_id, e.created_at, e.entity_id "
+                "FROM episodes_fts JOIN episodes e ON e.id = episodes_fts.rowid "
+                "WHERE episodes_fts MATCH ? AND e.entity_id != ? "
+                "ORDER BY bm25(episodes_fts), e.id DESC LIMIT 1",
+                (fts_q, excl),
+            ).fetchone()
+            if row is not None:
+                return dict(row)
+        if any(kw in cleaned for kw in ("earlier", "before", "worked on", "recent", "mood", "help", "paladin", "aria", "mochi")):
+            row = conn.execute(
+                "SELECT id, session_id, summary, mood, topics, last_message_id, created_at, entity_id "
+                "FROM episodes WHERE entity_id != ? ORDER BY id DESC LIMIT 1",
+                (excl,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+        return None
 
     @staticmethod
     def _norm_topic(topic_key: str) -> str:
@@ -404,13 +448,13 @@ class MemoryStore:
     def get_lesson(self, lesson_id: int) -> dict[str, Any] | None:
         row = self._require_conn().execute(
             "SELECT id, topic_key, when_tags, lesson, confidence, status, superseded_by, "
-            "source_session_id, created_at, updated_at FROM lessons WHERE id = ?",
+            "source_session_id, created_at, updated_at, entity_id FROM lessons WHERE id = ?",
             (lesson_id,),
         ).fetchone()
         return dict(row) if row is not None else None
 
     def upsert_lesson(
-        self, topic_key: str, when_tags: str, lesson: str, confidence: float, source_session_id: str = ""
+        self, topic_key: str, when_tags: str, lesson: str, confidence: float, source_session_id: str = "", entity_id: str = "aria"
     ) -> dict[str, Any] | None:
         norm_topic = self._norm_topic(topic_key)
         clean_lesson = " ".join(str(lesson or "").split())
@@ -419,26 +463,27 @@ class MemoryStore:
         norm_text = self._norm_lesson_text(clean_lesson)
         clean_tags = " ".join(str(when_tags or "").split())
         conf = max(0.0, min(1.0, float(confidence)))
+        eid = str(entity_id or "aria").strip().lower() or "aria"
         now = _utc_now()
         conn = self._require_conn()
         with conn:
             deleted = conn.execute(
-                "SELECT topic_key, lesson FROM lessons WHERE status = 'deleted'"
+                "SELECT topic_key, lesson FROM lessons WHERE status = 'deleted' AND entity_id = ?", (eid,)
             ).fetchall()
             for r in deleted:
                 if r["topic_key"] == norm_topic or self._norm_lesson_text(r["lesson"]) == norm_text:
                     return None
             active_rows = conn.execute(
-                "SELECT id, lesson FROM lessons WHERE topic_key = ? AND status = 'active' ORDER BY id DESC",
-                (norm_topic,),
+                "SELECT id, lesson FROM lessons WHERE topic_key = ? AND status = 'active' AND entity_id = ? ORDER BY id DESC",
+                (norm_topic, eid),
             ).fetchall()
             for r in active_rows:
                 if self._norm_lesson_text(r["lesson"]) == norm_text:
                     return self.get_lesson(int(r["id"]))
             cur = conn.execute(
                 "INSERT INTO lessons (topic_key, when_tags, lesson, confidence, status, superseded_by, "
-                "source_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', NULL, ?, ?, ?)",
-                (norm_topic, clean_tags, clean_lesson, conf, source_session_id.strip(), now, now),
+                "source_session_id, created_at, updated_at, entity_id) VALUES (?, ?, ?, ?, 'active', NULL, ?, ?, ?, ?)",
+                (norm_topic, clean_tags, clean_lesson, conf, source_session_id.strip(), now, now, eid),
             )
             new_id = int(cur.lastrowid or 0)
             if active_rows:
@@ -449,14 +494,20 @@ class MemoryStore:
                 )
         return self.get_lesson(new_id)
 
-    def list_lessons(self, status: str = "active", limit: int = 30) -> list[dict[str, Any]]:
+    def list_lessons(self, status: str = "active", limit: int = 30, entity_id: str | None = None) -> list[dict[str, Any]]:
         if limit <= 0:
             return []
-        where, params = ("WHERE status = ? ", (status, limit)) if status and status != "all" else ("", (limit,))
+        clauses, params = [], []
+        if status and status != "all":
+            clauses.append("status = ?"); params.append(status)
+        if entity_id:
+            clauses.append("entity_id = ?"); params.append(entity_id.strip().lower())
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        params.append(limit)
         rows = self._require_conn().execute(
             "SELECT id, topic_key, when_tags, lesson, confidence, status, superseded_by, "
-            f"source_session_id, created_at, updated_at FROM lessons {where}ORDER BY id DESC LIMIT ?",
-            params,
+            f"source_session_id, created_at, updated_at, entity_id FROM lessons {where}ORDER BY id DESC LIMIT ?",
+            tuple(params),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -469,7 +520,7 @@ class MemoryStore:
             )
         return cur.rowcount > 0
 
-    def search_relevant_lessons(self, query_text: str, limit: int = 3) -> list[dict[str, Any]]:
+    def search_relevant_lessons(self, query_text: str, limit: int = 3, entity_id: str | None = None) -> list[dict[str, Any]]:
         if limit <= 0:
             return []
         cleaned = re.sub(r"\s+", " ", str(query_text or "").strip()).lower().rstrip("!.?,")
@@ -483,15 +534,26 @@ class MemoryStore:
             return []
         fts_query = " OR ".join(f'"{tok}"' for tok in dict.fromkeys(tokens))
         conn = self._require_conn()
-        rows = conn.execute(
-            "SELECT l.id, l.topic_key, l.when_tags, l.lesson, l.confidence, l.status, "
-            "l.superseded_by, l.source_session_id, l.created_at, l.updated_at, "
-            "bm25(lessons_fts) AS rank "
-            "FROM lessons_fts JOIN lessons l ON l.id = lessons_fts.rowid "
-            "WHERE lessons_fts MATCH ? AND l.status = 'active' "
-            "LIMIT ?",
-            (fts_query, max(limit * 4, 12)),
-        ).fetchall()
+        if entity_id:
+            rows = conn.execute(
+                "SELECT l.id, l.topic_key, l.when_tags, l.lesson, l.confidence, l.status, "
+                "l.superseded_by, l.source_session_id, l.created_at, l.updated_at, l.entity_id, "
+                "bm25(lessons_fts) AS rank "
+                "FROM lessons_fts JOIN lessons l ON l.id = lessons_fts.rowid "
+                "WHERE lessons_fts MATCH ? AND l.status = 'active' AND l.entity_id = ? "
+                "LIMIT ?",
+                (fts_query, entity_id.strip().lower(), max(limit * 4, 12)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT l.id, l.topic_key, l.when_tags, l.lesson, l.confidence, l.status, "
+                "l.superseded_by, l.source_session_id, l.created_at, l.updated_at, l.entity_id, "
+                "bm25(lessons_fts) AS rank "
+                "FROM lessons_fts JOIN lessons l ON l.id = lessons_fts.rowid "
+                "WHERE lessons_fts MATCH ? AND l.status = 'active' "
+                "LIMIT ?",
+                (fts_query, max(limit * 4, 12)),
+            ).fetchall()
         now_dt = datetime.now(timezone.utc)
         scored: list[tuple[float, dict[str, Any]]] = []
         for r in rows:
@@ -526,21 +588,22 @@ class MemoryStore:
         ).fetchall()
         return [{"role": str(r["role"]), "content": str(r["content"])} for r in rows]
 
-    def record_place_visit(self, time_slot: str, place_id: str, anchor_id: str) -> None:
+    def record_place_visit(self, time_slot: str, place_id: str, anchor_id: str, entity_id: str = "aria") -> None:
         slot = str(time_slot or "").strip().lower()
         pid = str(place_id or "").strip().lower()
         aid = str(anchor_id or "").strip().lower()
+        eid = str(entity_id or "aria").strip().lower() or "aria"
         if not slot or not pid or not aid:
             return
         now = _utc_now()
         conn = self._require_conn()
         with conn:
             conn.execute(
-                "INSERT INTO place_habits (time_slot, place_id, anchor_id, visits, last_visited) "
-                "VALUES (?, ?, ?, 1, ?) "
+                "INSERT INTO place_habits (time_slot, place_id, anchor_id, visits, last_visited, entity_id) "
+                "VALUES (?, ?, ?, 1, ?, ?) "
                 "ON CONFLICT(time_slot, place_id, anchor_id) DO UPDATE SET "
-                "visits = visits + 1, last_visited = excluded.last_visited",
-                (slot, pid, aid, now),
+                "visits = visits + 1, last_visited = excluded.last_visited, entity_id = excluded.entity_id",
+                (slot, pid, aid, now, eid),
             )
 
     def preferred_place_for_slot(

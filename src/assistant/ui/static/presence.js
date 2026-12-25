@@ -88,11 +88,13 @@ class PresenceController {
     this._fgImg = document.createElement("img");
     this._fgImg.className = "room-fg-img hidden";
     this._fgImg.alt = "";
+    this._occLayer = document.createElement("div");
+    this._occLayer.className = "occupant-layer";
     this._markers = document.createElement("div");
     this._markers.className = "anchor-markers";
     const vignette = document.createElement("div");
     vignette.className = "room-vignette";
-    containerEl.append(this._canvas, this._bgImg, this._spriteWrap, this._fgImg, this._markers, vignette);
+    containerEl.append(this._canvas, this._bgImg, this._spriteWrap, this._fgImg, this._occLayer, this._markers, vignette);
     this._resize();
     if (typeof ResizeObserver !== "undefined") { this._ro = new ResizeObserver(this._onResize); this._ro.observe(containerEl); }
     window.addEventListener("resize", this._onResize);
@@ -115,8 +117,57 @@ class PresenceController {
     if (!payload || typeof payload !== "object") return;
     if (Array.isArray(payload.places)) this._places = payload.places;
     if (payload.life && typeof payload.life === "object") this._life = { ...this._life, ...payload.life };
+    if (Array.isArray(payload.occupants)) this._occupants = payload.occupants;
     this._applyAssets();
+    this._renderOccupants();
     this._renderMarkers();
+    if (payload.portal_fx) this._spawnPortalFx(payload.portal_fx);
+  }
+
+  _spawnPortalFx(fx) {
+    if (!this._root || !fx) return;
+    const place = this._activePlace();
+    const anchor = (place?.anchors || []).find((a) => a.id === fx.anchor_id);
+    const x = Number(anchor?.x ?? this._life.anchor_x ?? 0.35);
+    const y = Number(anchor?.y ?? this._life.anchor_y ?? 0.65);
+    const ring = document.createElement("div");
+    ring.className = "portal-ring";
+    ring.dataset.fx = fx.type === "out" ? "out" : "in";
+    ring.style.left = `${(x * 100).toFixed(1)}%`;
+    ring.style.top = `${(y * 100).toFixed(1)}%`;
+    this._root.appendChild(ring);
+    setTimeout(() => ring.remove(), 900);
+  }
+
+  _renderOccupants() {
+    if (!this._occLayer) return;
+    const occs = Array.isArray(this._occupants) ? this._occupants : [];
+    this._occLayer.textContent = "";
+    for (const o of occs) {
+      if (o.origin === "native" && this._spriteWrap && !this._spriteWrap.classList.contains("hidden")) continue;
+      const badge = document.createElement("div");
+      badge.className = "occupant-badge";
+      badge.style.left = `${(Number(o.x ?? 0.31) * 100).toFixed(1)}%`;
+      badge.style.top = `${(Math.max(0.18, Number(o.y ?? 0.72) - 0.04) * 100).toFixed(1)}%`;
+      if (o.avatar_url) {
+        const img = document.createElement("img");
+        img.className = "occupant-avatar";
+        img.src = o.avatar_url;
+        img.alt = o.name;
+        badge.appendChild(img);
+      } else {
+        const aura = document.createElement("div");
+        aura.className = "occupant-aura";
+        aura.dataset.accent = o.accent || "amber";
+        aura.textContent = o.kind === "pet" ? "✦" : String(o.name || "?").charAt(0).toUpperCase();
+        badge.appendChild(aura);
+      }
+      const nm = document.createElement("span");
+      nm.className = "occupant-name";
+      nm.textContent = o.origin === "portal" ? `${o.name} · portal` : o.name;
+      badge.appendChild(nm);
+      this._occLayer.appendChild(badge);
+    }
   }
   setState(next) { this._state = String(next || "IDLE").toUpperCase(); if (this._root) this._root.dataset.state = this._state; this._applyAssets(); }
   setTheme(next) { this._theme = next === "warm" ? "warm" : "midnight"; }

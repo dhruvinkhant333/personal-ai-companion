@@ -70,8 +70,13 @@ def consolidate_session(
     ollama_client: OllamaClient,
     session_id: str,
     min_messages: int = 4,
+    entity_id: str = "aria",
+    entity_kind: str = "companion",
 ) -> dict[str, Any]:
     """Consolidate a chat session into 1 episode + up to 2 durable lessons."""
+    if str(entity_kind or "").strip().lower() == "pet":
+        return {"status": "skipped", "reason": "pet_entity"}
+    eid = str(entity_id or "aria").strip().lower() or "aria"
     sid = str(session_id or "").strip()
     if not sid:
         return {"status": "skipped", "reason": "empty_session_id"}
@@ -115,7 +120,7 @@ def consolidate_session(
     mood = str(data.get("mood") or "").strip()
     raw_topics = data.get("topics")
     topics = [str(t).strip() for t in raw_topics if str(t).strip()][:6] if isinstance(raw_topics, list) else []
-    episode = store.upsert_episode(sid, summary, mood, topics, last_msg_id)
+    episode = store.upsert_episode(sid, summary, mood, topics, last_msg_id, entity_id=eid)
 
     saved: list[dict[str, Any]] = []
     skipped = 0
@@ -132,7 +137,7 @@ def consolidate_session(
             if not topic_key or not lesson or conf < _MIN_CONFIDENCE or _UNSAFE_LESSON_RE.search(lesson):
                 skipped += 1
                 continue
-            stored = store.upsert_lesson(topic_key, when_tags, lesson, conf, source_session_id=sid)
+            stored = store.upsert_lesson(topic_key, when_tags, lesson, conf, source_session_id=sid, entity_id=eid)
             if stored is not None:
                 saved.append(stored)
             else:
@@ -148,11 +153,18 @@ def consolidate_session(
     }
 
 
-def build_learning_context(store: MemoryStore, user_text: str) -> str:
-    """Build a compact <=600-char advisory context block from lessons & latest episode."""
-    lessons = store.search_relevant_lessons(user_text, limit=3)
-    episodes = store.recent_episodes(limit=1)
-    if not lessons and not episodes:
+def build_learning_context(
+    store: MemoryStore,
+    user_text: str,
+    entity_id: str = "aria",
+    entity_names: dict[str, str] | None = None,
+) -> str:
+    """Build a compact <=600-char advisory context with entity-scoped lessons + bounded cross-agent episode."""
+    eid = str(entity_id or "aria").strip().lower() or "aria"
+    lessons = store.search_relevant_lessons(user_text, limit=3, entity_id=eid)
+    episodes = store.recent_episodes(limit=1, entity_id=eid)
+    cross_ep = store.search_cross_agent_episode(user_text, exclude_entity_id=eid, limit=1)
+    if not lessons and not episodes and cross_ep is None:
         return ""
 
     parts = ["[Advisory learned context — subordinate to explicit user preferences & permissions]"]
@@ -168,5 +180,14 @@ def build_learning_context(store: MemoryStore, user_text: str) -> str:
             ep_line += f" (mood: {ep['mood']})"
         if sum(len(p) + 1 for p in parts) + len(ep_line) <= _MAX_CTX_CHARS:
             parts.append(ep_line)
-    block = "\n".join(parts)
-    return block[:_MAX_CTX_CHARS] if len(block) > _MAX_CTX_CHARS else block
+    if cross_ep is not None:
+        other_id = str(cross_ep.get("entity_id") or "other")
+        other_name = (entity_names or {}).get(other_id) or other_id.title()
+        note = (
+            f"[Cross-agent factual note from {other_name}'s session — use ONLY if helpful; "
+            f"keep YOUR own persona and tone strictly intact]\n{str(cross_ep['summary']).strip()}"
+        )
+        budget = 900 if len(parts) > 1 else _MAX_CTX_CHARS
+        if sum(len(p) + 1 for p in parts) + len(note) <= budget:
+            parts.append(note)
+    return "\n".join(parts)

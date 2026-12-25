@@ -23,6 +23,125 @@ _VOICE_CACHE: dict[str, Any] = {}
 _MARKDOWN_CHARS_RE = re.compile(r"[*`#]+")
 _PUNCT_CLUSTER_RE = re.compile(r"([.?!,।])\1+")
 _WHITESPACE_RE = re.compile(r"\s+")
+_WORD_SPAN_RE = re.compile(r"\S+")
+_NON_WORD_RE = re.compile(r"\W+", re.UNICODE)
+_SOFT_PUNCT_RE = re.compile(r"[,;:]")
+_HARD_PUNCT_RE = re.compile(r"[.?!।]")
+
+
+def pcm_duration_ms(pcm_bytes: bytes, sample_rate: int, channels: int = 1, sampwidth: int = 2) -> int:
+    """Return exact PCM duration in milliseconds."""
+    bps = max(1, sample_rate) * max(1, channels) * max(1, sampwidth)
+    return max(0, int(len(pcm_bytes) / bps * 1000))
+
+
+def _norm_cue_word(word: str) -> str:
+    return _NON_WORD_RE.sub("", (word or "").lower())
+
+
+def _token_weight(token: str) -> float:
+    base = float(max(1, len(_norm_cue_word(token))))
+    if _HARD_PUNCT_RE.search(token):
+        return base + 0.5
+    if _SOFT_PUNCT_RE.search(token):
+        return base + 0.3
+    return base
+
+
+def build_proportional_cues(display_text: str, duration_ms: int) -> list[dict[str, int]]:
+    """Spread word cues across [0, duration_ms] weighted by character length (tiny punct weight)."""
+    text = display_text or ""
+    spans = list(_WORD_SPAN_RE.finditer(text))
+    if not spans:
+        return []
+    dur = max(0, int(duration_ms))
+    weights = [_token_weight(m.group(0)) for m in spans]
+    total = sum(weights) or float(len(spans))
+    cues: list[dict[str, int]] = []
+    acc = 0.0
+    for idx, (m, w) in enumerate(zip(spans, weights)):
+        start_ms = int(round(acc / total * dur)) if dur > 0 else 0
+        acc += w
+        end_ms = dur if idx == len(spans) - 1 else (int(round(acc / total * dur)) if dur > 0 else 0)
+        end_ms = max(start_ms, end_ms)
+        char_end = len(text) if idx == len(spans) - 1 else m.end()
+        cues.append({"start_ms": start_ms, "end_ms": end_ms, "char_end": char_end})
+    return cues
+
+
+def _is_cue_match(target_norm: str, boundary_norm: str) -> bool:
+    if not target_norm or not boundary_norm:
+        return False
+    if target_norm == boundary_norm:
+        return True
+    # Handle subtle Hinglish TTS hint elongations (e.g. "kya" vs "kyaa", "kyun" vs "kyoon").
+    if target_norm.startswith(boundary_norm[:2]) and abs(len(target_norm) - len(boundary_norm)) <= 2:
+        return boundary_norm.startswith(target_norm[:2])
+    return False
+
+
+def map_word_boundaries_to_cues(
+    display_text: str,
+    boundaries: list[dict[str, Any]],
+    duration_ms: int,
+    extend_to_end: bool = True,
+) -> list[dict[str, int]]:
+    """Map edge-tts WordBoundary timings onto display_text spans with trailing punctuation attached."""
+    text = display_text or ""
+    spans = list(_WORD_SPAN_RE.finditer(text))
+    if not spans:
+        return []
+    dur = max(0, int(duration_ms))
+    if not boundaries:
+        return build_proportional_cues(text, dur)
+
+    span_norms = [_norm_cue_word(m.group(0)) for m in spans]
+    cues: list[dict[str, int]] = []
+    cursor = 0
+    last_start = 0
+    for b in boundaries:
+        b_norm = _norm_cue_word(str(b.get("w") or ""))
+        if not b_norm:
+            continue
+        raw_start = b.get("start_ms", b.get("t_ms", 0))
+        start_ms = max(last_start, int(round(float(raw_start or 0))))
+        raw_end = b.get("end_ms", start_ms)
+        end_ms = max(start_ms, int(round(float(raw_end or start_ms))))
+
+        matched_idx: int | None = None
+        limit = min(len(spans), cursor + 5)
+        for j in range(cursor, limit):
+            if _is_cue_match(span_norms[j], b_norm):
+                matched_idx = j
+                break
+        if matched_idx is None:
+            for j in range(cursor, len(spans)):
+                if span_norms[j]:
+                    matched_idx = j
+                    break
+        if matched_idx is None:
+            continue
+        cursor = matched_idx + 1
+        last_start = start_ms
+        # Match span.end() includes trailing punctuation (e.g. "intuition.") immediately with zero lag.
+        char_end = spans[matched_idx].end()
+        cues.append({"start_ms": start_ms, "end_ms": end_ms, "char_end": char_end})
+
+    if not cues:
+        return build_proportional_cues(text, dur)
+
+    max_end = max(c["end_ms"] for c in cues)
+    if dur > 0 and max_end > dur:
+        scale = dur / float(max_end)
+        prev_s = 0
+        for c in cues:
+            c["start_ms"] = max(prev_s, min(dur, int(round(c["start_ms"] * scale))))
+            c["end_ms"] = max(c["start_ms"], min(dur, int(round(c["end_ms"] * scale))))
+            prev_s = c["start_ms"]
+
+    if extend_to_end and cues[-1]["char_end"] < len(text):
+        cues[-1]["char_end"] = len(text)
+    return cues
 
 
 class TTSError(RuntimeError):

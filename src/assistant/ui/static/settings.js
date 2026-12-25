@@ -54,6 +54,13 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   const appsAddPerm = document.getElementById("apps-add-perm");
   const appsAddError = document.getElementById("apps-add-error");
 
+  const entitiesManageBtn = document.getElementById("entities-manage-btn");
+  const entitiesSummaryNames = document.getElementById("entities-summary-names");
+  const entitiesModalBackdrop = document.getElementById("entities-modal-backdrop");
+  const entitiesModalClose = document.getElementById("entities-modal-close");
+  const entitiesModalList = document.getElementById("entities-modal-list");
+  const voiceSyncToggle = document.getElementById("voice-sync-toggle");
+
   const infoModel = document.getElementById("info-model");
   const infoVoice = document.getElementById("info-voice");
   const infoPersona = document.getElementById("info-persona");
@@ -62,6 +69,10 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   let pendingPin = null;
   let scanNoteTimer = null;
   let cachedApps = [];
+  let cachedEntities = [];
+  let voiceSyncEnabled = true;
+  try { voiceSyncEnabled = localStorage.getItem("companion_voice_sync") !== "false"; } catch (_e) {}
+  if (voiceSyncToggle) voiceSyncToggle.checked = voiceSyncEnabled;
 
   function setScanNote(msg, autoClearMs = 4000) {
     clearTimeout(scanNoteTimer);
@@ -118,7 +129,86 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
       if (pane) pane.classList.toggle("hidden", sub !== name);
     }
     if (name === "worlds") { showWorldLevel(false); loadWorld(); }
-    else if (name === "assistant") { loadAssistantSettings(); loadApps(); }
+    else if (name === "assistant") { loadAssistantSettings(); loadApps(); loadEntities(); }
+  }
+
+  function renderEntitiesModal(payload) {
+    if (Array.isArray(payload?.entities)) cachedEntities = payload.entities;
+    const occs = payload?.occupants || lastWorld?.occupants || [];
+    const speaker = payload?.active_speaker || lastWorld?.active_speaker || "aria";
+    if (entitiesSummaryNames && cachedEntities.length) {
+      entitiesSummaryNames.textContent = cachedEntities.map((e) => e.name).join(" · ");
+    }
+    if (!entitiesModalList) return;
+    entitiesModalList.textContent = "";
+    for (const ent of cachedEntities) {
+      const row = document.createElement("div");
+      row.className = "app-perm-row";
+      const info = document.createElement("div");
+      info.className = "app-perm-info";
+      const nm = document.createElement("div");
+      nm.className = "app-perm-name";
+      nm.textContent = `${ent.name}${ent.id === speaker ? " (speaking)" : ""}`;
+      const sub = document.createElement("div");
+      sub.className = "app-perm-bin mono";
+      sub.textContent = `${ent.kind} · ${ent.voice?.provider === "none" ? "silent" : (ent.voice?.voice_id || ent.voice?.provider || "voice")}`;
+      info.append(nm, sub);
+
+      const acts = document.createElement("div");
+      acts.className = "settings-chips";
+      const isVisitor = occs.some((o) => o.entity_id === ent.id && o.origin === "portal");
+      const sw = document.createElement("button");
+      sw.type = "button";
+      sw.className = `hud-btn${ent.id === speaker ? " active" : ""}`;
+      sw.textContent = "Switch";
+      sw.addEventListener("click", () => summonEntity(ent.id, "switch"));
+      acts.appendChild(sw);
+      if (isVisitor) {
+        const dis = document.createElement("button");
+        dis.type = "button";
+        dis.className = "hud-btn";
+        dis.textContent = "Dismiss";
+        dis.addEventListener("click", () => dismissEntity(ent.id));
+        acts.appendChild(dis);
+      } else {
+        const prt = document.createElement("button");
+        prt.type = "button";
+        prt.className = "hud-btn";
+        prt.textContent = "Portal";
+        prt.addEventListener("click", () => summonEntity(ent.id, "portal"));
+        acts.appendChild(prt);
+      }
+      row.append(info, acts);
+      entitiesModalList.appendChild(row);
+    }
+  }
+
+  async function loadEntities() {
+    try {
+      const res = await fetch("/api/entities", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      renderEntitiesModal(data);
+    } catch (_e) {}
+  }
+
+  async function summonEntity(entityId, mode = "switch") {
+    const data = await postWorld("/api/entities/summon", { entity_id: entityId, mode });
+    if (data) renderEntitiesModal(data);
+  }
+
+  async function dismissEntity(entityId) {
+    const data = await postWorld("/api/entities/dismiss", { entity_id: entityId });
+    if (data) renderEntitiesModal(data);
+  }
+
+  function openEntitiesModal() {
+    if (entitiesModalBackdrop) entitiesModalBackdrop.classList.remove("hidden");
+    loadEntities();
+  }
+
+  function closeEntitiesModal() {
+    if (entitiesModalBackdrop) entitiesModalBackdrop.classList.add("hidden");
   }
 
   function renderWorld(payload) {
@@ -372,6 +462,13 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     });
 
     if (appsManageBtn) appsManageBtn.addEventListener("click", openAppsModal);
+    if (entitiesManageBtn) entitiesManageBtn.addEventListener("click", openEntitiesModal);
+    if (entitiesModalClose) entitiesModalClose.addEventListener("click", closeEntitiesModal);
+    if (entitiesModalBackdrop) entitiesModalBackdrop.addEventListener("click", (ev) => { if (ev.target === entitiesModalBackdrop) closeEntitiesModal(); });
+    if (voiceSyncToggle) voiceSyncToggle.addEventListener("change", () => {
+      voiceSyncEnabled = Boolean(voiceSyncToggle.checked);
+      try { localStorage.setItem("companion_voice_sync", String(voiceSyncEnabled)); } catch (_e) {}
+    });
     if (appsModalClose) appsModalClose.addEventListener("click", closeAppsModal);
     if (appsModalBackdrop) appsModalBackdrop.addEventListener("click", (ev) => { if (ev.target === appsModalBackdrop) closeAppsModal(); });
     if (appsSearchInput) appsSearchInput.addEventListener("input", renderAppsList);
@@ -394,11 +491,16 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     });
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
-        if (appsModalBackdrop && !appsModalBackdrop.classList.contains("hidden")) closeAppsModal();
+        if (entitiesModalBackdrop && !entitiesModalBackdrop.classList.contains("hidden")) closeEntitiesModal();
+        else if (appsModalBackdrop && !appsModalBackdrop.classList.contains("hidden")) closeAppsModal();
         else if (pendingPin || (pinHint && !pinHint.classList.contains("hidden"))) exitPinMode();
       }
     });
   }
 
-  return { bind, loadGlassSettings, switchSubTab, loadWorld, renderWorld, interactAnchor, loadAssistantSettings, loadApps, syncThemeButtons };
+  return {
+    bind, loadGlassSettings, switchSubTab, loadWorld, renderWorld, interactAnchor,
+    loadAssistantSettings, loadApps, loadEntities, summonEntity, dismissEntity,
+    syncThemeButtons, isVoiceSyncEnabled: () => voiceSyncEnabled,
+  };
 }

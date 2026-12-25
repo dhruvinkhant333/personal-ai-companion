@@ -315,8 +315,28 @@ def register_default_tools(
     registry.register("delete_memory", LEVEL_CONFIRM_WRITE, delete, "Delete a long-term memory entry by ID.", preview=preview_delete)
     registry.register("delete_lesson", LEVEL_CONFIRM_WRITE, delete_lesson, "Soft-delete a learned lesson (tombstone).", preview=preview_delete_lesson)
     registry.register("index_knowledge", LEVEL_CONFIRM_WRITE, index_kb, "Index approved folder into local FTS5 knowledge DB.", preview=preview_index)
+    def summon_ent(a: dict[str, Any]) -> str:
+        eng = get_life()
+        ent_name = str(a.get("entity") or a.get("entity_id") or "").strip().lower()
+        mode = str(a.get("mode") or "switch").strip().lower()
+        if not ent_name:
+            raise ValueError("Provide an entity name (aria, paladin, mochi).")
+        res = eng.summon_entity(ent_name, switch_world=(mode != "portal"))
+        snap = res["life"]
+        return f"{'Brought' if mode == 'portal' else 'Switched to'} {ent_name.title()} at {snap['place_label']}."
+
+    def dismiss_ent(a: dict[str, Any]) -> str:
+        eng = get_life()
+        ent_name = str(a.get("entity") or a.get("entity_id") or "").strip().lower()
+        if not ent_name:
+            raise ValueError("Provide an entity name to dismiss.")
+        eng.portal_dismiss(ent_name)
+        return f"Sent {ent_name.title()} back."
+
     registry.register("search_knowledge", LEVEL_READ_ONLY, search_kb, "Search indexed local project knowledge.")
     registry.register("move_place", LEVEL_READ_ONLY, move_place, "Move Aria to another place (auto, home, garden, beach, lab) or object anchor.")
+    registry.register("summon_entity", LEVEL_READ_ONLY, summon_ent, "Switch speaker to another entity or bring them via portal.")
+    registry.register("dismiss_entity", LEVEL_READ_ONLY, dismiss_ent, "Dismiss a visiting portal entity back home.")
     registry.register("cloud_chat", LEVEL_CONFIRM_WRITE, run_cloud, "Send redacted prompt to configured cloud model.", preview=preview_cloud)
     registry.register("create_handoff_pack", LEVEL_CONFIRM_WRITE, run_handoff, "Write redacted data/context_pack.md for Antigravity handoff.", preview=preview_handoff)
     from assistant.actions.desktop import register_desktop_tools

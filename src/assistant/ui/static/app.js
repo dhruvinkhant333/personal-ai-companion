@@ -14,7 +14,9 @@ const STATE_LABELS = {
 const appShell = document.getElementById("app-shell");
 const roomStage = document.getElementById("room-stage");
 const lifeSubtitle = document.getElementById("life-subtitle");
+const brandDot = document.getElementById("brand-dot");
 const brandName = document.getElementById("brand-name");
+const entityQuickBar = document.getElementById("entity-quick-bar");
 const statePill = document.getElementById("state-pill");
 const cleanViewBtn = document.getElementById("clean-view-btn");
 const restoreUiBtn = document.getElementById("restore-ui-btn");
@@ -78,6 +80,32 @@ function activeLang() {
   return voiceLang;
 }
 
+function applyEntitiesHud(entities, speakerId) {
+  if (!Array.isArray(entities) || !entities.length) return;
+  const active = entities.find((e) => e.id === speakerId) || entities[0];
+  if (active) {
+    brandName.textContent = active.name;
+    document.title = active.name;
+    if (brandDot) brandDot.dataset.accent = active.theme_preset?.accent || "amber";
+  }
+  if (!entityQuickBar) return;
+  entityQuickBar.textContent = "";
+  if (entities.length <= 1) {
+    entityQuickBar.classList.add("hidden");
+    return;
+  }
+  entityQuickBar.classList.remove("hidden");
+  for (const e of entities) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `ent-dot-btn${e.id === speakerId ? " active" : ""}`;
+    b.textContent = e.name;
+    b.title = e.kind === "pet" ? `Bring ${e.name} through a portal` : `Switch to ${e.name}`;
+    b.addEventListener("click", () => settingsCtrl.summonEntity(e.id, e.kind === "pet" ? "portal" : "switch"));
+    entityQuickBar.appendChild(b);
+  }
+}
+
 const settingsCtrl = createSettingsController({
   appShell,
   headers,
@@ -86,6 +114,7 @@ const settingsCtrl = createSettingsController({
   onWorldChange: (payload) => {
     AriaPresence.setWorld(payload);
     if (payload?.life) applyLifeSnapshot(payload.life);
+    if (payload?.entities) applyEntitiesHud(payload.entities, payload.active_speaker);
   },
 });
 AriaPresence.onInteract((anchorId) => settingsCtrl.interactAnchor(anchorId));
@@ -531,6 +560,7 @@ async function pollStatus() {
     voiceEngine.textContent = s.voice?.provider || "piper";
     stageInfo.textContent = s.voice?.rate || `${Number(s.voice?.length_scale || 1.0).toFixed(1)}x`;
     if (s.life) applyLifeSnapshot(s.life);
+    if (s.entities) applyEntitiesHud(s.entities, s.active_speaker);
     if (!appliedServerUi && s.ui) {
       appliedServerUi = true;
       let saved = null;
@@ -574,6 +604,7 @@ async function sendChat(message) {
         AriaPresence.setWorld(data);
         settingsCtrl.renderWorld(data);
         if (data.life) applyLifeSnapshot(data.life);
+        if (data.entities) applyEntitiesHud(data.entities, data.active_speaker);
       } else if (ev === "token") {
         fullText += data.text || "";
         renderFormattedText(assistant.body, fullText);
@@ -606,11 +637,94 @@ async function sendChat(message) {
   }
 }
 
+let activeRevealCancel = null;
+
+function revealSyncedText(target, fullText, meta, onDone) {
+  if (activeRevealCancel) activeRevealCancel();
+  const text = String(fullText || "");
+  if (!text) { target.textContent = ""; if (onDone) onDone(); return; }
+  const cues = Array.isArray(meta?.cues) && meta.cues.length ? meta.cues : null;
+  const durMs = Number(meta?.duration_ms) || 0;
+  const cps = Math.max(8, Number(meta?.chars_per_sec) || 15);
+  const LEAD_MS = 40;
+  const t0 = performance.now();
+  let cancelled = false;
+  let rafId = 0;
+  let cueIdx = 0;
+  let lastCharEnd = 0;
+  const finishNow = () => {
+    if (cancelled) return;
+    cancelled = true;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    renderFormattedText(target, text);
+    feed.scrollTop = feed.scrollHeight;
+    if (activeRevealCancel === finishNow) activeRevealCancel = null;
+    if (onDone) onDone();
+  };
+  activeRevealCancel = finishNow;
+  target.textContent = "";
+  const step = () => {
+    if (cancelled) return;
+    const elapsed = performance.now() - t0 + LEAD_MS;
+    let targetCharEnd = lastCharEnd;
+    if (cues) {
+      while (cueIdx < cues.length && Number(cues[cueIdx].start_ms) <= elapsed) {
+        const end = Math.min(text.length, Math.max(0, Number(cues[cueIdx].char_end) || 0));
+        if (end > targetCharEnd) targetCharEnd = end;
+        cueIdx += 1;
+      }
+      if (targetCharEnd > lastCharEnd) {
+        lastCharEnd = targetCharEnd;
+        renderFormattedText(target, text.slice(0, lastCharEnd));
+        feed.scrollTop = feed.scrollHeight;
+      }
+      if (lastCharEnd >= text.length || (cueIdx >= cues.length && durMs > 0 && elapsed >= durMs)) {
+        finishNow();
+        return;
+      }
+    } else {
+      const totalMs = durMs > 0 ? durMs : Math.max(120, (text.length / cps) * 1000);
+      const frac = Math.min(1, Math.max(0, elapsed / totalMs));
+      const idx = Math.min(text.length, Math.ceil(frac * text.length));
+      if (idx > lastCharEnd) {
+        lastCharEnd = idx;
+        renderFormattedText(target, text.slice(0, lastCharEnd));
+        feed.scrollTop = feed.scrollHeight;
+      }
+      if (lastCharEnd >= text.length) {
+        finishNow();
+        return;
+      }
+    }
+    rafId = requestAnimationFrame(step);
+  };
+  rafId = requestAnimationFrame(step);
+}
+
 async function stopVoiceStream() {
   inFlightCount += 1;
   schedulePoll();
   let assistant = null;
   let fullText = "";
+  const syncText = settingsCtrl.isVoiceSyncEnabled();
+  let audioStarted = !syncText;
+  let revealed = false;
+  let syncTimer = null;
+  const flushInstant = () => {
+    clearTimeout(syncTimer);
+    if (activeRevealCancel) activeRevealCancel();
+    if (!audioStarted) audioStarted = true;
+    revealed = true;
+    if (assistant && fullText) { renderFormattedText(assistant.body, fullText); feed.scrollTop = feed.scrollHeight; }
+  };
+  const startSynced = (meta) => {
+    clearTimeout(syncTimer);
+    if (revealed) return;
+    audioStarted = true;
+    revealed = true;
+    setUIState("SPEAKING");
+    if (assistant && fullText) revealSyncedText(assistant.body, fullText, meta);
+  };
   try {
     const lang = activeLang();
     const res = await fetch("/api/voice/stop", { method: "POST", headers: headers(), body: JSON.stringify({ lang, language: lang }) });
@@ -626,6 +740,9 @@ async function stopVoiceStream() {
         assistant = addBubble("assistant", "Thinking...");
       } else if (ev === "kb" && assistant) attachKbChips(assistant.wrap, data.hits || []);
       else if (ev === "memory_hint" && data.content) renderMemoryHint(data.category || "personal", data.content);
+      else if (ev === "audio_start") startSynced(data);
+      else if (ev === "audio_end") flushInstant();
+      else if (ev === "audio_error") flushInstant();
       else if (ev === "tool" && assistant) {
         assistant.body.textContent = data.status === "running"
           ? `Running ${data.name || data.tool}...`
@@ -634,23 +751,32 @@ async function stopVoiceStream() {
         AriaPresence.setWorld(data);
         settingsCtrl.renderWorld(data);
         if (data.life) applyLifeSnapshot(data.life);
+        if (data.entities) applyEntitiesHud(data.entities, data.active_speaker);
       } else if (ev === "token") {
         if (!assistant) assistant = addBubble("assistant", "");
         fullText += data.text || "";
-        renderFormattedText(assistant.body, fullText);
-        feed.scrollTop = feed.scrollHeight;
+        if (audioStarted && !revealed) {
+          renderFormattedText(assistant.body, fullText);
+          feed.scrollTop = feed.scrollHeight;
+        } else if (!audioStarted && !syncTimer) {
+          syncTimer = setTimeout(flushInstant, 10000);
+        }
       } else if (ev === "error") {
+        flushInstant();
         const target = assistant || addBubble("error", "");
         target.wrap.className = "bubble error";
         target.body.textContent = data.message || "Voice error.";
       } else if (ev === "done") {
+        if (!revealed && fullText) flushInstant();
         if (assistant && !fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
         if (openDrawerTab === "memory") loadMemories();
       }
     });
   } catch (err) {
+    flushInstant();
     addBubble("error", `Voice stop error: ${err.message}`);
   } finally {
+    clearTimeout(syncTimer);
     inFlightCount = Math.max(0, inFlightCount - 1);
     pollStatus();
     schedulePoll();
@@ -723,6 +849,7 @@ reindexBtn.addEventListener("click", async () => {
   reindexBtn.disabled = false;
 });
 pttBtn.addEventListener("click", async () => {
+  if (activeRevealCancel) activeRevealCancel();
   if (!isListening) {
     try {
       if (currentState === "SPEAKING") {
@@ -751,6 +878,7 @@ pttBtn.addEventListener("click", async () => {
 
 form.addEventListener("submit", (e) => {
   e.preventDefault();
+  if (activeRevealCancel) activeRevealCancel();
   const msg = input.value.trim();
   if (!msg) return;
   input.value = "";
