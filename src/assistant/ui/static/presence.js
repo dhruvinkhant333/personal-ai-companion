@@ -180,6 +180,7 @@ class PresenceController {
     this._pinMode = Boolean(on);
     this._pinCb = this._pinMode && typeof onPick === "function" ? onPick : null;
     if (this._root) this._root.classList.toggle("pin-mode", this._pinMode);
+    if (this._vrm?.setPinActive) this._vrm.setPinActive(this._pinMode);
     if (this._pinMode && this._vrm?.setEditMode) this._vrm.setEditMode(false);
   }
   setEditMode(on) {

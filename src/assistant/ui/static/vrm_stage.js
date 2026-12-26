@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import { VRMMotionController } from "./vrm_motion.js";
-import { buildStarterAnimeRoom, loadGlbToonWorld, disposeWorld } from "./world_3d.js";
+import { buildStarterAnimeRoom, loadGlbToonWorld, disposeWorld, sampleGroundY, probeObstacle, fogColorForSlot } from "./world_3d.js";
 
 const IDLE_FRAME_MS = 1000 / 30;
 const ACTIVE_FRAME_MS = 1000 / 60;
@@ -104,6 +104,8 @@ export class VRMStage {
     this._roomCamPos = this._defaultCamPos.clone(); this._roomCamTarget = this._defaultCamTarget.clone();
     this._camPos3d = this._defaultCamPos.clone(); this._camLook3d = this._defaultCamTarget.clone();
     this._floorOffset = 0; this._modelScale = 1.0; this._editMode = false; this._drag = null;
+    this._followYaw = 0.36; this._followPitch = 0.24; this._followDist = 4.1;
+    this._camRay = new THREE.Raycaster(); this._ptrBound = false; this._pinMode = false; this._fogSlot = "";
     this._onPinsCb = null; this._projVec = new THREE.Vector3();
     this._t = 0; this._lastTs = 0; this._lastDraw = 0;
     this._nextBlink = 2.6 + Math.random() * 2.8; this._blinkT = -1; this._doubleBlink = false;
@@ -114,9 +116,9 @@ export class VRMStage {
     this._onResize = () => this.resize();
     this._onPtrDown = (e) => this._handlePtrDown(e);
     this._onPtrMove = (e) => this._handlePtrMove(e);
-    this._onPtrUp = () => { this._drag = null; };
+    this._onPtrUp = (e) => this._handlePtrUp(e);
     this._onWheel = (e) => this._handleWheel(e);
-    this._onCtx = (e) => { if (this._editMode && this.isModeB()) e.preventDefault(); };
+    this._onCtx = (e) => { if (this.isModeB()) e.preventDefault(); };
   }
 
   async init() {
@@ -199,31 +201,53 @@ export class VRMStage {
 
   isModeB() { return this._renderMode === "3d_starter" || this._renderMode === "3d_glb"; }
   setOnProjectedPins(cb) { this._onPinsCb = typeof cb === "function" ? cb : null; }
-  setEditMode(on) {
-    const next = Boolean(on) && this.isModeB();
-    if (next === this._editMode && this._canvas) {
-      this._canvas.style.pointerEvents = next ? "auto" : "none";
-      return;
-    }
-    this._editMode = next; this._drag = null;
+  setPinActive(on) { this._pinMode = Boolean(on); this._syncPointerEvents(); }
+  _syncPointerEvents() {
     if (!this._canvas) return;
-    this._canvas.style.pointerEvents = next ? "auto" : "none";
-    const op = next ? "addEventListener" : "removeEventListener";
-    this._canvas[op]("pointerdown", this._onPtrDown);
-    window[op]("pointermove", this._onPtrMove);
-    window[op]("pointerup", this._onPtrUp);
-    this._canvas[op]("wheel", this._onWheel, { passive: false });
-    this._canvas[op]("contextmenu", this._onCtx);
+    const interactive = this.isModeB() && !this._pinMode;
+    this._canvas.style.pointerEvents = interactive ? "auto" : "none";
+    if (interactive && !this._ptrBound) {
+      this._ptrBound = true;
+      this._canvas.addEventListener("pointerdown", this._onPtrDown);
+      window.addEventListener("pointermove", this._onPtrMove);
+      window.addEventListener("pointerup", this._onPtrUp);
+      this._canvas.addEventListener("wheel", this._onWheel, { passive: false });
+      this._canvas.addEventListener("contextmenu", this._onCtx);
+    } else if (!interactive && this._ptrBound) {
+      this._ptrBound = false; this._drag = null;
+      this._canvas.removeEventListener("pointerdown", this._onPtrDown);
+      window.removeEventListener("pointermove", this._onPtrMove);
+      window.removeEventListener("pointerup", this._onPtrUp);
+      this._canvas.removeEventListener("wheel", this._onWheel);
+      this._canvas.removeEventListener("contextmenu", this._onCtx);
+    }
+  }
+  setEditMode(on) {
+    this._editMode = Boolean(on) && this.isModeB();
+    this._drag = null;
+    this._syncPointerEvents();
   }
   _handlePtrDown(e) {
-    if (!this._editMode || !this.isModeB()) return;
-    this._drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey };
-    if (this._viewMode === "closeup") this.setViewMode("room");
+    if (!this.isModeB() || this._pinMode) return;
+    this._drag = { x: e.clientX, y: e.clientY, moved: 0, btn: e.button, pan: e.button === 2 || e.shiftKey };
   }
   _handlePtrMove(e) {
-    if (!this._drag || !this._editMode || !this.isModeB()) return;
+    if (!this._drag || !this.isModeB()) return;
     const dx = e.clientX - this._drag.x, dy = e.clientY - this._drag.y;
     this._drag.x = e.clientX; this._drag.y = e.clientY;
+    this._drag.moved += Math.hypot(dx, dy);
+    if (this._drag.moved < 6) return;
+    if (this._viewMode === "closeup") this.setViewMode("room");
+    if (this._world?.isGlb) {
+      this._followYaw -= dx * 0.0065;
+      this._followPitch = Math.max(0.06, Math.min(1.15, this._followPitch + dy * 0.0065));
+      return;
+    }
+    if (!this._editMode) {
+      this._followYaw -= dx * 0.0065;
+      this._followPitch = Math.max(0.06, Math.min(1.15, this._followPitch + dy * 0.0065));
+      return;
+    }
     const off = this._roomCamPos.clone().sub(this._roomCamTarget);
     if (this._drag.pan) {
       const right = new THREE.Vector3().crossVectors(this._camera.up, off).normalize();
@@ -239,9 +263,26 @@ export class VRMStage {
     }
     this._camPos3d.copy(this._roomCamPos); this._camLook3d.copy(this._roomCamTarget);
   }
+  _handlePtrUp(e) {
+    const drag = this._drag; this._drag = null;
+    if (!drag || !this.isModeB() || this._editMode || this._pinMode) return;
+    if (drag.btn === 0 && drag.moved < 6 && this._viewMode !== "closeup") {
+      const hit = this.pickWorldPoint(e.clientX, e.clientY, true);
+      if (hit && Math.hypot(hit.pos[0] - this._pos3d.x, hit.pos[2] - this._pos3d.z) > 0.18) {
+        this._dst3d.set(hit.pos[0], hit.pos[1], hit.pos[2]);
+        this._posture = "standing_window";
+        this._walking = true;
+        this._motion.setPosture("walk");
+      }
+    }
+  }
   _handleWheel(e) {
-    if (!this._editMode || !this.isModeB()) return;
+    if (!this.isModeB() || this._pinMode) return;
     e.preventDefault();
+    if (this._world?.isGlb || !this._editMode) {
+      this._followDist = Math.max(1.4, Math.min(12.0, this._followDist * (1 + Math.sign(e.deltaY) * 0.09)));
+      return;
+    }
     const off = this._roomCamPos.clone().sub(this._roomCamTarget);
     const sph = new THREE.Spherical().setFromVector3(off);
     sph.radius = Math.max(1.0, Math.min(18.0, sph.radius * (1 + Math.sign(e.deltaY) * 0.09)));
@@ -262,12 +303,27 @@ export class VRMStage {
     else this._roomCamPos.copy(this._defaultCamPos);
     if (v3 && Array.isArray(v3.cam_target) && v3.cam_target.length === 3) this._roomCamTarget.set(Number(v3.cam_target[0]) || 0, Number(v3.cam_target[1]) || 0, Number(v3.cam_target[2]) || 0);
     else this._roomCamTarget.copy(this._defaultCamTarget);
+    if (this._world?.isGlb && v3 && Array.isArray(v3.cam_pos) && Array.isArray(v3.cam_target)) {
+      const off = this._roomCamPos.clone().sub(this._roomCamTarget);
+      const sph = new THREE.Spherical().setFromVector3(off);
+      this._followDist = Math.max(1.4, Math.min(12.0, sph.radius));
+      this._followYaw = sph.theta;
+      this._followPitch = Math.max(0.06, Math.min(1.15, Math.PI / 2 - sph.phi));
+    } else if (this._world?.isGlb) {
+      this._followYaw = 0.36; this._followPitch = 0.24; this._followDist = 4.1;
+    }
     this._camPos3d.copy(this._roomCamPos); this._camLook3d.copy(this._roomCamTarget);
     this._modelScale = Math.max(0.25, Math.min(4.0, Number(v3?.model_scale ?? 1.0) || 1.0));
     this.setFloorOffset(v3?.floor_offset ?? 0.0);
   }
   getView3dState() {
     const r = (v) => Number(v.toFixed(3));
+    if (this._world?.isGlb) {
+      const pivot = new THREE.Vector3(this._pos3d.x, this._pos3d.y + 1.25, this._pos3d.z);
+      const phi = Math.PI / 2 - this._followPitch;
+      const pos = pivot.clone().add(new THREE.Vector3().setFromSphericalCoords(this._followDist, phi, this._followYaw));
+      return { cam_pos: [r(pos.x), r(pos.y), r(pos.z)], cam_target: [r(pivot.x), r(pivot.y), r(pivot.z)], floor_offset: r(this._floorOffset), model_scale: r(this._modelScale) };
+    }
     return {
       cam_pos: [r(this._roomCamPos.x), r(this._roomCamPos.y), r(this._roomCamPos.z)],
       cam_target: [r(this._roomCamTarget.x), r(this._roomCamTarget.y), r(this._roomCamTarget.z)],
@@ -276,27 +332,32 @@ export class VRMStage {
     };
   }
   resetView3d() { this._applyView3d(null); return this.getView3dState(); }
-  pickWorldPoint(clientX, clientY) {
+  pickWorldPoint(clientX, clientY, keepY = false) {
     if (!this.isModeB() || !this._camera || !this._canvas) return null;
     const rect = this._canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1, -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1);
     const ray = new THREE.Raycaster();
     ray.setFromCamera(ndc, this._camera);
-    const targets = this._world?.walkMeshes?.length ? this._world.walkMeshes : (this._world?.group ? [this._world.group] : []);
+    const targets = this._world?.colliders?.length ? this._world.colliders : (this._world?.walkMeshes?.length ? this._world.walkMeshes : (this._world?.group ? [this._world.group] : []));
     let pt = null;
     if (targets.length) {
       const hits = ray.intersectObjects(targets, true).filter((h) => !h.object?.userData?.isInkOutline);
-      if (hits.length) pt = hits[0].point.clone();
+      const floorHit = hits.find((h) => {
+        if (!h.face) return true;
+        const n = h.face.normal.clone().transformDirection(h.object.matrixWorld);
+        return Math.abs(n.y) > 0.55;
+      });
+      if (floorHit) pt = floorHit.point.clone();
     }
     if (!pt) {
-      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this._pos3d.y);
       const hit = new THREE.Vector3();
       if (ray.ray.intersectPlane(plane, hit)) pt = hit;
     }
     if (!pt) return null;
     const yaw = Math.atan2(this._camera.position.x - pt.x, this._camera.position.z - pt.z);
     const r = (v) => Number(v.toFixed(3));
-    return { pos: [r(pt.x), 0.0, r(pt.z)], yaw: r(yaw) };
+    return { pos: [r(pt.x), keepY ? r(pt.y) : 0.0, r(pt.z)], yaw: r(yaw) };
   }
   _emitProjectedPins() {
     if (!this._onPinsCb || !this.isModeB() || !this._camera) return;
@@ -374,7 +435,8 @@ export class VRMStage {
     this._worldKey = wantKey;
     if (wantKey === "2d") {
       this._clearWorld();
-      this.setEditMode(false);
+      this._scene.fog = null; this._fogSlot = "";
+      this.setEditMode(false); this._syncPointerEvents();
       this._renderer.setClearColor(0x000000, 0);
       this._camera.fov = 24; this._camera.updateProjectionMatrix();
       this._motion.setRoomMode(false);
@@ -382,7 +444,7 @@ export class VRMStage {
       if (this._vrm) this._vrm.scene.rotation.y = 0;
       return;
     }
-    this._renderer.setClearColor(0x141824, 1);
+    this._renderer.setClearColor(fogColorForSlot(this._timeSlot), 1);
     this._camera.fov = 38; this._camera.updateProjectionMatrix();
     this._motion.setRoomMode(true);
     let built = null;
@@ -397,17 +459,22 @@ export class VRMStage {
     this._world = built;
     this._anchors3d = built.anchors3d || [];
     this._scene.add(built.group);
+    this._fogSlot = this._timeSlot;
+    this._scene.fog = built.isGlb ? new THREE.FogExp2(fogColorForSlot(this._timeSlot), built.fogDensity || 0.018) : null;
     this._applyView3d(life.view_3d || null);
     this._snapped3d = false;
     this._applyAnchor3d(this._anchorId, true);
-    if (this._editMode) this.setEditMode(true);
+    this._syncPointerEvents();
   }
 
   _resolveAnchor3d(anchorId) {
     const raw = String(anchorId || "").toLowerCase();
     const alias = ANCHOR_ALIAS[raw] || raw;
     const pool = this._lifeAnchors3d.length ? this._lifeAnchors3d : this._anchors3d;
-    if (!pool.length) return { id: "center", pos: [0, 0, 0], yaw: 0.25, posture: "standing_window" };
+    if (!pool.length) {
+      const sp = this._world?.spawnPoint || [0, 0, 0];
+      return { id: "center", pos: sp, yaw: 0.25, posture: "standing_window" };
+    }
     return pool.find((a) => a.id === raw || a.id === alias || ANCHOR_ALIAS[a.id] === alias) || pool[0];
   }
 
@@ -508,17 +575,34 @@ export class VRMStage {
 
     if (this.isModeB()) {
       if (this._world && typeof this._world.update === "function") this._world.update(dt, this._t, this._timeSlot);
+      if (this._world?.isGlb && this._scene.fog && this._fogSlot !== this._timeSlot) {
+        this._fogSlot = this._timeSlot;
+        const fc = fogColorForSlot(this._timeSlot);
+        this._scene.fog.color.setHex(fc);
+        this._renderer.setClearColor(fc, 1);
+      }
       if (this._walking) {
         const dx = this._dst3d.x - this._pos3d.x, dz = this._dst3d.z - this._pos3d.z;
         const dist = Math.hypot(dx, dz);
-        if (dist <= WALK_SPEED * dt + 0.03) {
-          this._pos3d.copy(this._dst3d);
+        const speed = this._world?.isGlb ? 1.25 : WALK_SPEED;
+        if (dist <= speed * dt + 0.04) {
+          this._pos3d.x = this._dst3d.x; this._pos3d.z = this._dst3d.z;
           this._walking = false;
           this._motion.setPosture(this._posture);
         } else {
-          this._pos3d.x += (dx / dist) * WALK_SPEED * dt;
-          this._pos3d.z += (dz / dist) * WALK_SPEED * dt;
-          this._yaw3d = lerpAngle(this._yaw3d, Math.atan2(dx, dz), springK(7.5, dt));
+          const dirX = dx / dist, dirZ = dz / dist;
+          if (this._world?.isGlb && probeObstacle(this._world.colliders, this._pos3d, dirX, dirZ, 0.45)) {
+            this._walking = false;
+            this._motion.setPosture("standing_window");
+          } else {
+            this._pos3d.x += dirX * speed * dt;
+            this._pos3d.z += dirZ * speed * dt;
+            this._yaw3d = lerpAngle(this._yaw3d, Math.atan2(dirX, dirZ), springK(7.5, dt));
+            if (this._world?.isGlb) {
+              const gy = sampleGroundY(this._world.colliders, this._pos3d.x, this._pos3d.y, this._pos3d.z);
+              if (gy !== null) this._pos3d.y = lerp(this._pos3d.y, gy, springK(10.0, dt));
+            }
+          }
         }
       } else {
         this._yaw3d = lerpAngle(this._yaw3d, this._dstYaw3d, springK(4.5, dt));
@@ -534,8 +618,22 @@ export class VRMStage {
       if (isClose) {
         const fx = Math.sin(this._dstYaw3d), fz = Math.cos(this._dstYaw3d);
         const rx = fz, rz = -fx;
-        wantPos = new THREE.Vector3(this._pos3d.x + fx * 1.18 + rx * 0.14, headH + 0.04, this._pos3d.z + fz * 1.18 + rz * 0.14);
-        wantLook = new THREE.Vector3(this._pos3d.x + rx * 0.14, headH - 0.05, this._pos3d.z + rz * 0.14);
+        wantPos = new THREE.Vector3(this._pos3d.x + fx * 1.18 + rx * 0.14, this._pos3d.y + headH + 0.04, this._pos3d.z + fz * 1.18 + rz * 0.14);
+        wantLook = new THREE.Vector3(this._pos3d.x + rx * 0.14, this._pos3d.y + headH - 0.05, this._pos3d.z + rz * 0.14);
+      } else if (this._world?.isGlb) {
+        const phi = Math.PI / 2 - this._followPitch;
+        const armDir = new THREE.Vector3().setFromSphericalCoords(1, phi, this._followYaw);
+        const right = new THREE.Vector3(Math.cos(this._followYaw), 0, -Math.sin(this._followYaw));
+        const pivot = new THREE.Vector3(this._pos3d.x + right.x * 0.24, this._pos3d.y + 1.25, this._pos3d.z + right.z * 0.24);
+        let safeDist = this._followDist;
+        if (this._world.colliders?.length) {
+          this._camRay.set(pivot, armDir); this._camRay.far = this._followDist;
+          const hit = this._camRay.intersectObjects(this._world.colliders, false)[0];
+          this._camRay.far = Infinity;
+          if (hit) safeDist = Math.max(1.1, hit.distance - 0.25);
+        }
+        wantPos = pivot.clone().addScaledVector(armDir, safeDist);
+        wantLook = pivot;
       } else {
         wantPos = this._roomCamPos;
         wantLook = this._roomCamTarget;
@@ -546,7 +644,7 @@ export class VRMStage {
       this._camera.lookAt(this._camLook3d);
       this._emitProjectedPins();
       if (this._faceFill) {
-        this._faceFill.position.set(this._pos3d.x + Math.sin(this._yaw3d) * 0.9, headH + 0.15, this._pos3d.z + Math.cos(this._yaw3d) * 0.9);
+        this._faceFill.position.set(this._pos3d.x + Math.sin(this._yaw3d) * 0.9, this._pos3d.y + headH + 0.15, this._pos3d.z + Math.cos(this._yaw3d) * 0.9);
         this._faceFill.intensity = lerp(this._faceFill.intensity, isClose ? 0.85 : 0.42, sk);
       }
     } else {
@@ -653,7 +751,7 @@ export class VRMStage {
   destroy() {
     this._disposed = true;
     if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null; }
-    this.setEditMode(false);
+    this._renderMode = "2d"; this._editMode = false; this._pinMode = false; this._syncPointerEvents();
     window.removeEventListener("resize", this._onResize);
     document.removeEventListener("visibilitychange", this._onVis);
     this._clearWorld();

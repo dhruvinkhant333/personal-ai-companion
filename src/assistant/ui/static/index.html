@@ -238,18 +238,21 @@
             </div>
             <div id="world-3d-calib" class="worlds-level hidden">
               <div class="settings-section-label">Adjust 3D View</div>
-              <p class="glass-settings-note">Drag canvas to orbit · Shift-drag to pan · Scroll to zoom</p>
-              <div class="slider-row">
-                <div class="slider-head">
-                  <label for="world-floor-range">Floor Height</label>
-                  <span id="world-floor-val" class="slider-val mono">0.00</span>
-                </div>
-                <input id="world-floor-range" class="glass-range" type="range" min="-1.0" max="1.0" step="0.02" value="0" />
-              </div>
+              <p class="glass-settings-note">Click ground to walk · Drag to orbit · Scroll to zoom</p>
               <div class="settings-chips">
                 <button type="button" id="world-view3d-save" class="hud-btn accent-btn">Save 3D View</button>
                 <button type="button" id="world-view3d-reset" class="hud-btn">Reset View</button>
               </div>
+              <details class="kb-details">
+                <summary>Optional Floor Fine-Tune</summary>
+                <div class="slider-row">
+                  <div class="slider-head">
+                    <label for="world-floor-range">Floor Offset</label>
+                    <span id="world-floor-val" class="slider-val mono">0.00</span>
+                  </div>
+                  <input id="world-floor-range" class="glass-range" type="range" min="-1.0" max="1.0" step="0.02" value="0" />
+                </div>
+              </details>
             </div>
             <p id="world-scan-note" class="glass-settings-note hidden"></p>
             <div class="settings-section-label">Objects</div>
