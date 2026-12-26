@@ -25,12 +25,20 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   const worldEditBack = document.getElementById("world-edit-back");
   const worldEditTitle = document.getElementById("world-edit-title");
   const worldAutoToggle = document.getElementById("world-auto-toggle");
+  const world3dRow = document.getElementById("world-3d-row");
+  const world3dToggle = document.getElementById("world-3d-toggle");
+  const worldGlbBadge = document.getElementById("world-glb-badge");
   const worldFoldersOnlyToggle = document.getElementById("world-folders-only-toggle");
   const worldPlacesGrid = document.getElementById("world-places-grid");
   const worldAnchorsGrid = document.getElementById("world-anchors-grid");
   const worldDesc = document.getElementById("world-desc");
   const worldPinBtn = document.getElementById("world-pin-btn");
   const worldScanBtn = document.getElementById("world-scan-btn");
+  const world3dCalib = document.getElementById("world-3d-calib");
+  const worldFloorRange = document.getElementById("world-floor-range");
+  const worldFloorVal = document.getElementById("world-floor-val");
+  const worldView3dSave = document.getElementById("world-view3d-save");
+  const worldView3dReset = document.getElementById("world-view3d-reset");
   const worldHideBtn = document.getElementById("world-hide-btn");
   const worldRestoreBtn = document.getElementById("world-restore-btn");
   const worldScanNote = document.getElementById("world-scan-note");
@@ -68,6 +76,7 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
 
   let lastWorld = null;
   let pendingPin = null;
+  let inEditScene = false;
   let scanNoteTimer = null;
   let cachedApps = [];
   let cachedEntities = [];
@@ -119,8 +128,10 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   }
 
   function showWorldLevel(editMode) {
-    if (worldsLevelSwitch) worldsLevelSwitch.classList.toggle("hidden", Boolean(editMode));
-    if (worldsLevelEdit) worldsLevelEdit.classList.toggle("hidden", !editMode);
+    inEditScene = Boolean(editMode);
+    if (worldsLevelSwitch) worldsLevelSwitch.classList.toggle("hidden", inEditScene);
+    if (worldsLevelEdit) worldsLevelEdit.classList.toggle("hidden", !inEditScene);
+    if (presence?.setEditMode) presence.setEditMode(inEditScene);
   }
 
   function switchSubTab(name) {
@@ -236,6 +247,18 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
       }
     }
     const active = places.find((p) => p.id === life.place_id) || places[0];
+    if (active) {
+      const hasGlb = Boolean(active.has_glb || active.render_mode === "3d_glb");
+      const isModeB = hasGlb || active.render_mode === "3d_starter";
+      if (world3dRow) world3dRow.classList.toggle("hidden", hasGlb);
+      if (worldGlbBadge) worldGlbBadge.classList.toggle("hidden", !hasGlb);
+      if (world3dToggle) world3dToggle.checked = active.render_mode === "3d_starter";
+      if (world3dCalib) world3dCalib.classList.toggle("hidden", !isModeB);
+      const fOff = Number(active.view_3d?.floor_offset ?? 0) || 0;
+      if (worldFloorRange) worldFloorRange.value = String(fOff);
+      if (worldFloorVal) worldFloorVal.textContent = fOff.toFixed(2);
+      if (presence?.setEditMode) presence.setEditMode(inEditScene && isModeB);
+    }
     if (worldEditTitle) worldEditTitle.textContent = active ? `Edit ${active.label}` : "Edit Scene";
     if (worldDesc) worldDesc.textContent = active ? (active.description || active.ambient_mood || "") : "";
     if (worldAnchorsGrid) {
@@ -357,8 +380,12 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     if (pinForm) pinForm.classList.add("hidden");
     if (pinHint) pinHint.classList.remove("hidden");
     if (worldPinBtn) worldPinBtn.classList.add("active");
-    presence.setPinMode(true, (x, y, cx, cy) => {
-      pendingPin = { place: lastWorld?.life?.place_id || "home", x, y };
+    presence.setPinMode(true, (x, y, cx, cy, hit3d = null) => {
+      pendingPin = {
+        place: lastWorld?.life?.place_id || "home", x, y,
+        pos: Array.isArray(hit3d?.pos) ? hit3d.pos : null,
+        yaw: typeof hit3d?.yaw === "number" ? hit3d.yaw : 0,
+      };
       if (pinHint) pinHint.classList.add("hidden");
       if (pinForm) {
         pinForm.style.left = `${Math.max(16, Math.min(window.innerWidth - 270, cx + 10))}px`;
@@ -444,6 +471,10 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     if (worldEditOpen) worldEditOpen.addEventListener("click", () => showWorldLevel(true));
     if (worldEditBack) worldEditBack.addEventListener("click", () => { exitPinMode(); showWorldLevel(false); });
     if (worldAutoToggle) worldAutoToggle.addEventListener("change", () => worldAutoToggle.checked ? selectPlace("auto") : (lastWorld?.life?.place_id && selectPlace(lastWorld.life.place_id, lastWorld.life.anchor_id)));
+    if (world3dToggle) world3dToggle.addEventListener("change", () => {
+      const pid = lastWorld?.life?.place_id || "home";
+      postWorld("/api/worlds/mode", { place: pid, render_mode: world3dToggle.checked ? "3d_starter" : "2d" });
+    });
     if (worldFoldersOnlyToggle) worldFoldersOnlyToggle.addEventListener("change", async () => {
       try {
         const res = await fetch("/api/settings", { method: "POST", headers: headers(), body: JSON.stringify({ life: { folders_only: worldFoldersOnlyToggle.checked } }) });
@@ -454,6 +485,24 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     if (worldRestoreBtn) worldRestoreBtn.addEventListener("click", restorePlaces);
     if (worldScanBtn) worldScanBtn.addEventListener("click", scanCurrentPlace);
     if (worldPinBtn) worldPinBtn.addEventListener("click", enterPinMode);
+    if (worldFloorRange) worldFloorRange.addEventListener("input", () => {
+      const val = Number(worldFloorRange.value) || 0;
+      if (worldFloorVal) worldFloorVal.textContent = val.toFixed(2);
+      if (presence?.setFloorOffset) presence.setFloorOffset(val);
+    });
+    if (worldView3dSave) worldView3dSave.addEventListener("click", async () => {
+      const pid = lastWorld?.life?.place_id || "home";
+      const st = presence?.getView3dState ? presence.getView3dState() : null;
+      if (!st) return;
+      const data = await postWorld("/api/worlds/view3d", { place: pid, ...st });
+      setScanNote(data?.ok ? "3D view saved." : "Couldn't save 3D view.", 2500);
+    });
+    if (worldView3dReset) worldView3dReset.addEventListener("click", async () => {
+      const pid = lastWorld?.life?.place_id || "home";
+      if (presence?.resetView3d) presence.resetView3d();
+      const data = await postWorld("/api/worlds/view3d", { place: pid, reset: true });
+      setScanNote(data?.ok ? "3D view reset." : "Couldn't reset 3D view.", 2500);
+    });
     if (pinHintCancel) pinHintCancel.addEventListener("click", exitPinMode);
     if (pinCancelBtn) pinCancelBtn.addEventListener("click", exitPinMode);
     if (pinForm) pinForm.addEventListener("submit", async (ev) => {
@@ -461,7 +510,9 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
       if (!pendingPin) return;
       const label = (pinLabelInput?.value || "").trim();
       if (!label) return;
-      try { await postWorld("/api/world/anchors", { place: pendingPin.place, label, x: pendingPin.x, y: pendingPin.y, activity: (pinActivityInput?.value || "").trim() }); }
+      const body = { place: pendingPin.place, label, x: pendingPin.x, y: pendingPin.y, activity: (pinActivityInput?.value || "").trim() };
+      if (pendingPin.pos) { body.pos = pendingPin.pos; body.yaw = pendingPin.yaw || 0; }
+      try { await postWorld("/api/world/anchors", body); }
       finally { exitPinMode(); }
     });
 

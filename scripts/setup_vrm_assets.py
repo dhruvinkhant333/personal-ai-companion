@@ -46,6 +46,11 @@ ASSETS: list[tuple[str, Path, str]] = [
         f"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@{THREE_VRM_VER}/lib/three-vrm.module.min.js",
     ),
     (
+        "three-vrm-animation.module.min.js",
+        VENDOR_DIR / "three-vrm-animation.module.min.js",
+        f"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm-animation@{THREE_VRM_VER}/lib/three-vrm-animation.module.min.js",
+    ),
+    (
         "AvatarSample_B.vrm",
         ARIA_VRM,
         "https://raw.githubusercontent.com/josephrocca/ChatVRM-js/main/avatars/AvatarSample_B.vrm",

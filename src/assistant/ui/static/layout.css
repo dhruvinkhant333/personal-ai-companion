@@ -60,7 +60,10 @@ button, input, textarea, select {
   opacity: 0; transition: opacity 220ms ease;
 }
 .room-stage:hover .anchor-markers,
-.room-stage.pin-mode .anchor-markers { opacity: 1; }
+.room-stage.pin-mode .anchor-markers,
+.room-stage.edit-mode .anchor-markers { opacity: 1; }
+.room-stage.edit-mode .aria-vrm-canvas { cursor: grab; }
+.room-stage.edit-mode .aria-vrm-canvas:active { cursor: grabbing; }
 .room-stage.pin-mode { cursor: crosshair; }
 .app-shell.clean-view .anchor-markers,
 .room-stage[data-view="closeup"] .anchor-markers { display: none; }

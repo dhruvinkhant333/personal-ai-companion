@@ -151,6 +151,7 @@ function closeDrawer() {
   openDrawerTab = null;
   glassDrawer.classList.add("hidden");
   document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.classList.remove("active"));
+  if (AriaPresence.setEditMode) AriaPresence.setEditMode(false);
 }
 
 const DRAWER_TITLES = {

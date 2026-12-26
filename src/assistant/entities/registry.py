@@ -221,6 +221,33 @@ class EntityRegistry:
         cand = (folder / "expressions.json").resolve()
         return cand if cand.is_relative_to(folder) and cand.is_file() else None
 
+    def list_animations(self, entity_id: str) -> list[str]:
+        slug = _valid_slug(entity_id)
+        base = self.entities_dir.resolve()
+        anim_dir = (base / slug / "animations").resolve()
+        if not anim_dir.is_relative_to(base) or not anim_dir.is_dir():
+            return []
+        return sorted(
+            p.name for p in anim_dir.iterdir()
+            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() == ".vrma"
+        )
+
+    def animation_file(self, entity_id: str, filename: str) -> Path | None:
+        slug = _valid_slug(entity_id)
+        raw = str(filename or "")
+        if not raw or raw.startswith(".") or "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw:
+            raise ValueError(f"Invalid animation filename: '{filename}'.")
+        if Path(raw).suffix.lower() != ".vrma":
+            raise ValueError("Only .vrma animation files are allowed.")
+        base = self.entities_dir.resolve()
+        anim_dir = (base / slug / "animations").resolve()
+        if not anim_dir.is_relative_to(base) or not anim_dir.is_dir():
+            return None
+        cand = (anim_dir / raw).resolve()
+        if not cand.is_relative_to(anim_dir):
+            raise ValueError("Invalid animation path.")
+        return cand if cand.is_file() else None
+
     def load_expressions(self, entity_id: str) -> dict[str, dict[str, Any]]:
         try:
             p = self.expressions_file(entity_id)

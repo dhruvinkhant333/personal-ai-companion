@@ -67,8 +67,10 @@ class PresenceController {
       const rect = this._root.getBoundingClientRect();
       const x = Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(1, rect.width)));
       const y = Math.max(0.05, Math.min(0.95, (ev.clientY - rect.top) / Math.max(1, rect.height)));
-      this._pinCb(Number(x.toFixed(3)), Number(y.toFixed(3)), ev.clientX, ev.clientY);
+      const hit3d = (this._isModeB() && this._vrm?.pickWorldPoint) ? this._vrm.pickWorldPoint(ev.clientX, ev.clientY) : null;
+      this._pinCb(Number(x.toFixed(3)), Number(y.toFixed(3)), ev.clientX, ev.clientY, hit3d);
     };
+    this._pinEls = new Map();
   }
 
   init(containerEl) {
@@ -154,11 +156,15 @@ class PresenceController {
       }
       this._vrm = stage;
       this._vrmReady = true;
+      if (typeof this._vrm.setOnProjectedPins === "function") {
+        this._vrm.setOnProjectedPins((items) => this._applyProjectedPins(items));
+      }
       this._vrmCanvas.classList.remove("hidden");
       this._vrm.setState(this._state);
       this._vrm.setLife(this._life);
       if (this._expr?.name) this._vrm.setExpression(this._expr.name, this._expr.blend);
       this._applyAssets();
+      this._renderMarkers();
       this._renderOccupants();
       window.__ariaVrmStatus = "ready";
       console.info("[VRM] Ready.");
@@ -174,7 +180,17 @@ class PresenceController {
     this._pinMode = Boolean(on);
     this._pinCb = this._pinMode && typeof onPick === "function" ? onPick : null;
     if (this._root) this._root.classList.toggle("pin-mode", this._pinMode);
+    if (this._pinMode && this._vrm?.setEditMode) this._vrm.setEditMode(false);
   }
+  setEditMode(on) {
+    const active = Boolean(on) && this._isModeB();
+    if (this._root) this._root.classList.toggle("edit-mode", active);
+    if (this._vrm?.setEditMode) this._vrm.setEditMode(active);
+  }
+  setFloorOffset(val) { if (this._vrm?.setFloorOffset) this._vrm.setFloorOffset(val); }
+  getView3dState() { return this._vrm?.getView3dState ? this._vrm.getView3dState() : null; }
+  resetView3d() { return this._vrm?.resetView3d ? this._vrm.resetView3d() : null; }
+  isModeB() { return this._isModeB(); }
   setLife(snap) {
     if (snap && typeof snap === "object") {
       this._life = { ...this._life, ...snap };
@@ -279,19 +295,27 @@ class PresenceController {
     return this._places.find((p) => p.id === pid) || null;
   }
 
+  _isModeB() {
+    const place = this._activePlace();
+    const mode = String(this._life.render_mode || place?.render_mode || "2d").toLowerCase();
+    return Boolean(this._vrmReady) && (mode === "3d_starter" || mode === "3d_glb");
+  }
+
   _applyAssets() {
     if (!this._bgImg || !this._fgImg || !this._spriteWrap || !this._spriteImg) return;
     const place = this._activePlace();
     const pid = this._life.place_id || "home";
+    const modeB = this._isModeB();
+    if (this._root) this._root.dataset.renderMode = modeB ? String(this._life.render_mode || place?.render_mode || "3d_starter") : "2d";
     let bg = this._life.bg_url || place?.bg_url || null;
     if (!bg && pid === "home") bg = findFlatAsset(this._scenes, [this._life.scene_id || "", this._life.time_slot || "", "room"]);
-    this._hasBg = Boolean(bg);
-    this._swapImg(this._bgImg, bg);
-    this._bgImg.classList.toggle("hidden", !bg);
+    this._hasBg = Boolean(bg) && !modeB;
+    if (!modeB) this._swapImg(this._bgImg, bg);
+    this._bgImg.classList.toggle("hidden", modeB || !bg);
 
     const fg = this._life.fg_url || place?.fg_url || null;
-    this._swapImg(this._fgImg, fg);
-    this._fgImg.classList.toggle("hidden", !fg);
+    if (!modeB) this._swapImg(this._fgImg, fg);
+    this._fgImg.classList.toggle("hidden", modeB || !fg);
 
     const stems = [`aria_${String(this._life.posture || "").toLowerCase()}`, `aria_${this._state.toLowerCase()}`, "aria_idle", "aria"];
     const sp = this._vrmReady ? null : ((place && findUrlByStem(place.sprites, stems)) || findFlatAsset(this._scenes, stems));
@@ -306,17 +330,46 @@ class PresenceController {
     this._spriteWrap.style.setProperty("--anchor-scale", String(sc));
   }
 
+  _pinAlias(id) {
+    const raw = String(id || "").toLowerCase();
+    if (raw === "study_desk") return "desk";
+    if (raw === "lounge_spot") return "bed";
+    return raw;
+  }
+
+  _applyProjectedPins(items) {
+    if (!this._pinEls || !this._pinEls.size || !Array.isArray(items)) return;
+    const byId = new Map(items.map((it) => [this._pinAlias(it.id), it]));
+    for (const [key, btn] of this._pinEls.entries()) {
+      const hit = byId.get(key);
+      if (!hit || !hit.visible) { btn.style.display = "none"; continue; }
+      btn.style.display = "";
+      btn.style.left = `${hit.xPct.toFixed(2)}%`;
+      btn.style.top = `${hit.yPct.toFixed(2)}%`;
+    }
+  }
+
   _renderMarkers() {
     if (!this._markers) return;
     const place = this._activePlace();
-    const anchors = place?.anchors || [];
+    const modeB = this._isModeB();
+    const a3d = Array.isArray(place?.anchors_3d) && place.anchors_3d.length ? place.anchors_3d : [];
+    const anchors = modeB
+      ? (a3d.length ? a3d.map((a) => ({ id: a.id, label: a.label, activity: a.label, x: 0.5, y: 0.5 })) : [])
+      : (place?.anchors || []);
     this._markers.textContent = "";
+    this._pinEls = new Map();
     for (const a of anchors) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `anchor-dot${a.id === this._life.anchor_id ? " active" : ""}`;
-      btn.style.left = `${(Number(a.x) * 100).toFixed(1)}%`;
-      btn.style.top = `${(Number(a.y) * 100).toFixed(1)}%`;
+      const activeId = this._pinAlias(this._life.anchor_id);
+      btn.className = `anchor-dot${this._pinAlias(a.id) === activeId ? " active" : ""}`;
+      if (modeB) {
+        btn.style.display = "none";
+      } else {
+        btn.style.left = `${(Number(a.x) * 100).toFixed(1)}%`;
+        btn.style.top = `${(Number(a.y) * 100).toFixed(1)}%`;
+      }
       btn.title = a.activity || a.label;
       btn.setAttribute("aria-label", a.label);
       const lbl = document.createElement("span");
@@ -324,6 +377,7 @@ class PresenceController {
       lbl.textContent = a.label;
       btn.appendChild(lbl);
       btn.addEventListener("click", () => { if (this._interactCb) this._interactCb(a.id); });
+      this._pinEls.set(this._pinAlias(a.id), btn);
       this._markers.appendChild(btn);
     }
   }
@@ -498,6 +552,7 @@ class PresenceController {
     const p = SLOTS[this._life.time_slot] || SLOTS.night;
     const pid = this._life.place_id || "home";
     ctx.clearRect(0, 0, w, h);
+    if (this._isModeB()) return;
     if (!this._hasBg) {
       if (pid === "garden") this._drawGarden(ctx, w, h, p, warm);
       else if (pid === "beach") this._drawBeach(ctx, w, h, p, warm);

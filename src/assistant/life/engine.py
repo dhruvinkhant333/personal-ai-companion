@@ -29,6 +29,47 @@ def _slugify_id(label: str) -> str:
     return slug if slug and _SAFE_ID_RE.match(slug) else "object"
 
 _SCENE_EXTS = (".webp", ".png", ".jpg", ".jpeg")
+_STARTER_ANCHORS_3D: tuple[dict[str, Any], ...] = (
+    {"id": "desk", "label": "Study Desk", "pos": [-1.52, 0.0, -0.82], "yaw": 0.62, "posture": "at_desk"},
+    {"id": "window", "label": "Window", "pos": [-0.08, 0.0, -1.72], "yaw": 0.25, "posture": "standing_window"},
+    {"id": "bed", "label": "Bed", "pos": [0.58, 0.0, -0.95], "yaw": -0.58, "posture": "seated_relaxed"},
+)
+_DESK_ALIASES = frozenset({"desk", "study_desk", "study desk", "study table", "study", "table", "chair", "kursi", "cher"})
+_BED_ALIASES = frozenset({"bed", "lounge", "lounge_spot", "lounge spot", "couch", "sofa"})
+_WINDOW_ALIASES = frozenset({"window", "khidki"})
+
+
+def resolve_anchor_alias(raw: str, anchors: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Resolve anchor id/alias ('chair'/'kursi'/'cher' -> desk/study_desk, 'lounge' -> bed/lounge_spot)."""
+    t = " ".join(str(raw or "").strip().lower().replace("_", " ").split())
+    if not t or not anchors:
+        return None
+    t_under = t.replace(" ", "_")
+    for a in anchors:
+        aid = str(a.get("id") or "").strip().lower()
+        lbl = " ".join(str(a.get("label") or "").strip().lower().replace("_", " ").split())
+        if t_under == aid or t == aid.replace("_", " ") or t == lbl:
+            return a
+    preferred: tuple[str, ...] = ()
+    if t in _DESK_ALIASES or t_under in _DESK_ALIASES:
+        preferred = ("study_desk", "desk")
+    elif t in _BED_ALIASES or t_under in _BED_ALIASES:
+        preferred = ("bed", "lounge_spot")
+    elif t in _WINDOW_ALIASES or t_under in _WINDOW_ALIASES:
+        preferred = ("window",)
+    for cand in preferred:
+        for a in anchors:
+            if str(a.get("id") or "").strip().lower() == cand:
+                return a
+    for cand in preferred:
+        for a in anchors:
+            if cand.replace("_", " ") in str(a.get("label") or "").strip().lower().replace("_", " "):
+                return a
+    if len(t) >= 3:
+        for a in anchors:
+            if t in str(a.get("label") or "").strip().lower().replace("_", " ").split():
+                return a
+    return None
 _AUTO_SLOT_WORLD: dict[str, tuple[str, str]] = {
     "early_morning": ("home", "window"),
     "morning": ("garden", "bench"),
@@ -120,6 +161,54 @@ def _norm_anchor(raw: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _norm_anchor_3d(raw: dict[str, Any]) -> dict[str, Any] | None:
+    aid = str(raw.get("id") or "").strip().lower()
+    if not aid:
+        return None
+    pos_raw = raw.get("pos")
+    if isinstance(pos_raw, (list, tuple)) and len(pos_raw) == 3:
+        try:
+            pos = [round(max(-20.0, min(20.0, float(v))), 3) for v in pos_raw]
+        except (TypeError, ValueError):
+            pos = [0.0, 0.0, 0.0]
+    else:
+        pos = [0.0, 0.0, 0.0]
+    try:
+        yaw = round(float(raw.get("yaw", 0.0)), 3)
+    except (TypeError, ValueError):
+        yaw = 0.0
+    label = str(raw.get("label") or aid.replace("_", " ").title()).strip()
+    posture = str(raw.get("posture") or "standing_window").strip()
+    return {"id": aid, "label": label, "pos": pos, "yaw": yaw, "posture": posture}
+
+
+def _norm_view_3d(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    def _vec3(key: str, default: list[float]) -> list[float]:
+        val = raw.get(key)
+        if isinstance(val, (list, tuple)) and len(val) == 3:
+            try:
+                return [round(max(-50.0, min(50.0, float(v))), 3) for v in val]
+            except (TypeError, ValueError):
+                pass
+        return list(default)
+    try:
+        floor_off = round(max(-2.0, min(2.0, float(raw.get("floor_offset", 0.0)))), 3)
+    except (TypeError, ValueError):
+        floor_off = 0.0
+    try:
+        model_sc = round(max(0.25, min(4.0, float(raw.get("model_scale", 1.0)))), 3)
+    except (TypeError, ValueError):
+        model_sc = 1.0
+    return {
+        "cam_pos": _vec3("cam_pos", [-0.15, 1.56, 3.85]),
+        "cam_target": _vec3("cam_target", [0.35, 0.94, -1.05]),
+        "floor_offset": floor_off,
+        "model_scale": model_sc,
+    }
+
+
 def _safe_scene_json(folder: Path) -> dict[str, Any]:
     path = folder / "scene.json"
     if not path.is_file():
@@ -190,11 +279,24 @@ class LifeEngine:
             return dict(self._mood_state)
 
     def _has_real_scene(self, pid: str, scenes_dir: Path) -> bool:
-        if _find_place_asset(scenes_dir / pid, pid, "bg"):
+        folder = scenes_dir / pid
+        if _find_place_asset(folder, pid, "bg") or (folder / "scene.glb").is_file():
             return True
         if pid == "home" and scenes_dir.is_dir():
             return any((scenes_dir / f"room{ext}").is_file() for ext in _SCENE_EXTS)
         return False
+
+    def scene_glb_file(self, place_id: str) -> Path | None:
+        """Return traversal-safe local path for data/scenes/<place_id>/scene.glb, if present."""
+        pid = _validate_id(place_id, "place")
+        scenes_dir = (self.cfg.data_dir / "scenes").resolve()
+        folder = (scenes_dir / pid).resolve()
+        if not folder.is_relative_to(scenes_dir) or not folder.is_dir():
+            return None
+        cand = (folder / "scene.glb").resolve()
+        if not cand.is_relative_to(folder):
+            return None
+        return cand if cand.is_file() else None
 
     def place_bg_file(self, place_id: str) -> Path | None:
         """Return the local filesystem path for a place's background image, if any."""
@@ -255,12 +357,34 @@ class LifeEngine:
                 for p in (folder.iterdir() if folder.is_dir() else ())
                 if p.is_file() and not p.name.startswith(".") and p.stem.lower().startswith("aria") and p.suffix.lower() in _SCENE_EXTS
             )
+            has_glb = (folder / "scene.glb").is_file()
+            raw_mode = str(override.get("render_mode") or "").strip().lower()
+            if has_glb:
+                render_mode = "3d_glb"
+            elif raw_mode in {"2d", "3d_starter"}:
+                render_mode = raw_mode
+            elif pid == "home":
+                render_mode = "3d_starter"
+            else:
+                render_mode = "2d"
+            if isinstance(override.get("anchors_3d"), list):
+                anchors_3d = [a for r in override["anchors_3d"] if isinstance(r, dict) and (a := _norm_anchor_3d(r)) is not None]
+            elif render_mode == "3d_starter":
+                anchors_3d = [{**a, "pos": list(a["pos"])} for a in _STARTER_ANCHORS_3D]
+            else:
+                anchors_3d = []
+            view_3d = _norm_view_3d(override.get("view_3d"))
             places[pid] = {
                 "id": pid,
                 "label": str(override.get("label") or base.get("label") or pid.replace("_", " ").title()).strip(),
                 "description": str(override.get("description") or base.get("description") or "").strip(),
                 "ambient_mood": str(override.get("ambient_mood") or base.get("ambient_mood") or "calm").strip(),
                 "anchors": anchors,
+                "anchors_3d": anchors_3d,
+                "view_3d": view_3d,
+                "has_glb": has_glb,
+                "glb_url": f"/api/scenes/{quote(pid)}/model" if has_glb else None,
+                "render_mode": render_mode,
                 "bg_url": bg_url,
                 "fg_url": fg_url,
                 "sprites": sprites,
@@ -281,7 +405,7 @@ class LifeEngine:
                 pid = child.name.strip().lower()
                 if not pid or pid in places:
                     continue
-                if _find_place_asset(child, pid, "bg"):
+                if _find_place_asset(child, pid, "bg") or (child / "scene.glb").is_file():
                     _register(pid, {"label": pid.replace("_", " ").title(), "description": f"Custom scene ({pid})", "ambient_mood": "calm", "anchors": []}, custom=True)
 
         if not include_hidden:
@@ -355,6 +479,44 @@ class LifeEngine:
             self.folders_only = bool(enabled)
         return self.world_payload()
 
+    def set_render_mode(self, place_id: str, mode: str) -> dict[str, Any]:
+        """Persist render_mode ('2d' | '3d_starter') in data/scenes/<place_id>/scene.json."""
+        pid = _validate_id(place_id, "place")
+        clean = str(mode or "").strip().lower()
+        if clean not in {"2d", "3d_starter"}:
+            raise ValueError("render_mode must be '2d' or '3d_starter'.")
+        scenes_dir = (self.cfg.data_dir / "scenes").resolve()
+        folder = (scenes_dir / pid).resolve()
+        if not folder.is_relative_to(scenes_dir):
+            raise ValueError(f"Invalid place id: '{place_id}'.")
+        if (folder / "scene.glb").is_file():
+            raise ValueError(f"Place '{pid}' uses scene.glb (3d_glb).")
+        folder.mkdir(parents=True, exist_ok=True)
+        meta = _safe_scene_json(folder)
+        meta["render_mode"] = clean
+        (folder / "scene.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        return self.world_payload()
+
+    def set_view_3d(self, place_id: str, view_data: dict[str, Any] | None, *, reset: bool = False) -> dict[str, Any]:
+        """Persist or clear view_3d calibration in data/scenes/<place_id>/scene.json."""
+        pid = _validate_id(place_id, "place")
+        scenes_dir = (self.cfg.data_dir / "scenes").resolve()
+        folder = (scenes_dir / pid).resolve()
+        if not folder.is_relative_to(scenes_dir):
+            raise ValueError(f"Invalid place id: '{place_id}'.")
+        folder.mkdir(parents=True, exist_ok=True)
+        scene_path = folder / "scene.json"
+        meta = _safe_scene_json(folder)
+        if reset or view_data is None:
+            meta.pop("view_3d", None)
+        else:
+            norm = _norm_view_3d(view_data)
+            if norm is None:
+                raise ValueError("Invalid view_3d payload.")
+            meta["view_3d"] = norm
+        scene_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        return self.world_payload()
+
     def set_place(self, place_id: str, anchor_id: str | None = None) -> dict[str, Any]:
         """Switch to 'auto' routine or lock onto a built-in/custom place (and optional anchor)."""
         raw_p = str(place_id or "").strip().lower()
@@ -370,7 +532,8 @@ class LifeEngine:
         anchors = places[raw_p]["anchors"]
         chosen = None
         if raw_a:
-            chosen = next((a["id"] for a in anchors if a["id"] == raw_a), None)
+            hit = resolve_anchor_alias(raw_a, anchors)
+            chosen = hit["id"] if hit is not None else None
             if chosen is None:
                 raise ValueError(f"Unknown anchor '{anchor_id}' in '{raw_p}'. Available: {', '.join(a['id'] for a in anchors)}")
         else:
@@ -515,7 +678,7 @@ class LifeEngine:
         places = self._discover_places()
         slot = time_slot_for_hour(self._now_fn().hour)
         _mode, place, _cur = self._resolve_active(slot, places)
-        match = next((a for a in place["anchors"] if a["id"] == want), None)
+        match = resolve_anchor_alias(want, place["anchors"])
         if match is None:
             raise ValueError(f"Unknown anchor '{anchor_id}' in '{place['id']}'. Available: {', '.join(a['id'] for a in place['anchors'])}")
         with self._lock:
@@ -533,6 +696,8 @@ class LifeEngine:
         y: float,
         activity: str = "",
         posture: str = "seated_relaxed",
+        pos_3d: list[float] | tuple[float, ...] | None = None,
+        yaw: float = 0.0,
     ) -> dict[str, Any]:
         """Persist a custom object anchor to data/scenes/<place_id>/scene.json."""
         pid = _validate_id(place_id, "place")
@@ -569,6 +734,15 @@ class LifeEngine:
         if not replaced:
             anchors.append(new_entry)
         meta["anchors"] = anchors
+        if isinstance(pos_3d, (list, tuple)) and len(pos_3d) == 3:
+            a3 = _norm_anchor_3d({"id": aid, "label": clean_label, "pos": list(pos_3d), "yaw": yaw, "posture": clean_posture})
+            if a3 is not None:
+                raw_a3 = meta.get("anchors_3d") if isinstance(meta.get("anchors_3d"), list) else (self._discover_places().get(pid) or {}).get("anchors_3d", [])
+                anchors_3d = [x for r in raw_a3 if isinstance(r, dict) and (x := _norm_anchor_3d(r)) is not None]
+                idx3 = next((i for i, e in enumerate(anchors_3d) if e["id"] == aid), None)
+                if idx3 is not None: anchors_3d[idx3] = a3
+                else: anchors_3d.append(a3)
+                meta["anchors_3d"] = anchors_3d
         (folder / "scene.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         return self.world_payload()
 
@@ -629,6 +803,11 @@ class LifeEngine:
             "anchor_x": anchor["x"],
             "anchor_y": anchor["y"],
             "anchor_scale": anchor["scale"],
+            "has_glb": bool(place.get("has_glb", False)),
+            "glb_url": place.get("glb_url"),
+            "render_mode": place.get("render_mode", "2d"),
+            "anchors_3d": list(place.get("anchors_3d") or []),
+            "view_3d": place.get("view_3d"),
             "bg_url": place.get("bg_url"),
             "fg_url": place.get("fg_url"),
         }

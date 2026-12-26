@@ -13,7 +13,7 @@ from assistant.actions.desktop import ReminderScheduler
 from assistant.cli import _VOICE_REPLY_HINT, build_runtime, build_system_prompt, parse_tool_call, should_think
 from assistant.config import Config, load_config
 from assistant.knowledge.index import should_query_knowledge
-from assistant.life.engine import LifeEngine
+from assistant.life.engine import LifeEngine, resolve_anchor_alias
 from assistant.memory.hints import detect_memory_candidate
 from assistant.memory.learning import build_learning_context, consolidate_session
 from assistant.memory.store import MemoryStore
@@ -27,7 +27,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 _TOKEN_TAG = "__COMPANION_TOKEN__"
 _AVATAR_EXTS = (".png", ".jpg", ".webp")
 _SCENE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
-_MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".vrm": "model/gltf-binary"}
+_MIME = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".vrm": "model/gltf-binary", ".vrma": "model/gltf-binary", ".glb": "model/gltf-binary"}
 EmitFn = Callable[[str, dict[str, Any]], None]
 
 _LANG_RULES = {
@@ -371,19 +371,29 @@ _PLACE_GO_EN_RE = re.compile(
     re.IGNORECASE,
 )
 _PLACE_GO_HI_RE = re.compile(
-    r"^(?:hey\s+|aria[, ]+|please\s+|chalo\s+)?"
+    r"^(?:hey\s+|aria[, ]+|please\s+|chalo\s+|to\s+)?"
     r"([a-z0-9][a-z0-9 _-]{1,32}?)\s+"
     r"(?:(?:pe|par|mein|me|ko|ki\s+taraf)\s+)?"
-    r"(?:chalo|chal|jao|ja|aao|aa\s+jao|baith(?:o|\s+jao)?|khade\s+ho(?:\s+jao)?|shift\s+ho(?:\s+jao)?|move\s+kar(?:o|do)?)[.!]*$",
+    r"(?:chalo|chal|jao|ja|aao|aa\s+jao|baith(?:o|\s+jao)?|baeth(?:o|\s+jao)?|peth(?:o|\s+jao)?|khade\s+ho(?:\s+jao)?|shift\s+ho(?:\s+jao)?|move\s+kar(?:o|do)?)[.!]*$",
     re.IGNORECASE,
 )
 
 
-_ANCHOR_ALIASES = {"lounge": "bed", "lounge spot": "bed", "couch": "bed", "sofa": "bed", "study": "desk", "table": "desk"}
+_ANCHOR_ALIASES = {
+    "lounge": "bed", "lounge spot": "bed", "couch": "bed", "sofa": "bed",
+    "study": "desk", "study desk": "desk", "study table": "desk", "table": "desk",
+    "chair": "desk", "kursi": "desk", "cher": "desk", "khidki": "window",
+}
+_FILLER_LEAD_RE = re.compile(r"^(?:(?:to|the|my|your|woh|wo|us|apni|apne|thoda)\s+)+", re.IGNORECASE)
 
 
 def _match_anchor(target: str, anchors: list[dict[str, Any]]) -> dict[str, Any] | None:
-    t = " ".join(target.lower().replace("_", " ").split())
+    t = _FILLER_LEAD_RE.sub("", " ".join(target.lower().replace("_", " ").split())).strip()
+    if not t:
+        return None
+    hit = resolve_anchor_alias(t, anchors)
+    if hit is not None:
+        return hit
     t_alias = _ANCHOR_ALIASES.get(t, t)
     for a in anchors:
         aid = a["id"].lower().replace("_", " ")
@@ -445,12 +455,12 @@ def _short_voice_tool_reply(name: str, args: dict[str, Any], tres: dict[str, Any
         return "Reminder cancel kar diya." if hi else "Cancelled that reminder."
     if name == "move_place":
         anc = str(args.get("anchor") or args.get("place") or "").strip().lower()
-        if anc in {"bed", "lounge", "lounge_spot"}:
-            return "Arre itni jaldi neend aa gayi ya mujhe side bhejne ka plan hai? Theek hai, yahin relax kar rahi hoon." if hi else "Kicking me to the bed already? Fine, lounging here."
-        if anc == "window":
-            return "Chalo, window ke paas baith gayi — mast view hai." if hi else "Over by the window now — nice view."
-        if anc == "desk":
-            return "Wapas desk pe aa gayi, bolo kya karna hai." if hi else "Back at the desk — what are we tackling?"
+        if anc in {"desk", "study_desk", "chair", "kursi", "cher", "study", "table", "study desk"}:
+            return "Study desk ki chair pe aa gayi, bolo kya kaam hai?" if hi else "Over at the study desk now — what are we working on?"
+        if anc in {"bed", "lounge", "lounge_spot", "couch", "sofa"}:
+            return "Theek hai, bed pe thoda relax kar rahi hoon." if hi else "Heading over to the bed to relax a bit."
+        if anc in {"window", "khidki"}:
+            return "Chalo, window ke paas aa gayi — mast view hai." if hi else "Over by the window now — nice view."
         msg = str(tres.get("result") or "").strip()
         return msg or ("Chalo, aa gayi." if hi else "Alright, I'm over there.")
     return str(tres.get("result") or "Done.").strip().splitlines()[0]
@@ -1122,6 +1132,23 @@ class UIBridge:
         except ValueError as exc:
             return 400, {"ok": False, "error": str(exc)}
 
+    def set_world_mode(self, place: str, mode: str) -> tuple[int, dict[str, Any]]:
+        target = str(place or "").strip() or str(self.life.snapshot().get("place_id") or "home")
+        try:
+            payload = self.life.set_render_mode(target, mode)
+            return 200, {"ok": True, **payload}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def set_world_view_3d(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        target = str(body.get("place") or "").strip() or str(self.life.snapshot().get("place_id") or "home")
+        reset = bool(body.get("reset", False))
+        try:
+            payload = self.life.set_view_3d(target, None if reset else body, reset=reset)
+            return 200, {"ok": True, **payload}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
     def interact_world(self, anchor: str) -> tuple[int, dict[str, Any]]:
         try:
             payload = self.life.interact(anchor)
@@ -1139,6 +1166,8 @@ class UIBridge:
                 y=body.get("y"),  # type: ignore[arg-type]
                 activity=str(body.get("activity") or ""),
                 posture=str(body.get("posture") or "seated_relaxed"),
+                pos_3d=body.get("pos") if isinstance(body.get("pos"), list) else None,
+                yaw=float(body.get("yaw", 0.0) or 0.0),
             )
             return 200, {"ok": True, **payload}
         except ValueError as exc:
@@ -1661,6 +1690,9 @@ class UIBridge:
                 elif cam_mode == "room":
                     reply = "Theek hai, apni jagah ja rahi hoon." if hi else "Heading back to my spot."
                     expr = "neutral"
+                elif intent["move_anchor"]:
+                    reply = _short_voice_tool_reply("move_place", {"anchor": intent["move_anchor"]}, {"ok": True}, active_lang)
+                    expr = "soft_smile"
                 else:
                     reply = "Theek hai, aa gayi." if hi else "Moved over."
                     expr = "soft_smile"
@@ -2197,8 +2229,24 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/memories": self._json(200, {"memories": bridge.list_memories()}); return
         if path == "/api/reminders": self._json(200, {"reminders": bridge.list_reminders()}); return
         if path == "/api/life": self._json(200, bridge.life_snapshot()); return
-        if path == "/api/world": self._json(200, bridge.world_payload()); return
+        if path == "/api/world" or path == "/api/worlds": self._json(200, bridge.world_payload()); return
         if path == "/api/entities": self._json(200, bridge.entities_payload()); return
+        if path.startswith("/api/entities/") and "/animations" in path:
+            raw_path = urlparse(self.path).path
+            if "%2f" in raw_path.lower() or "%5c" in raw_path.lower() or "%2e%2e" in raw_path.lower():
+                self._json(400, {"error": "Invalid animation path."}); return
+            rest = path[len("/api/entities/"):]
+            parts = [p for p in rest.split("/") if p != ""]
+            if len(parts) == 2 and parts[1] == "animations":
+                try: anims = bridge.life.entities.list_animations(parts[0])
+                except ValueError: self._json(400, {"error": "Invalid entity id."}); return
+                self._json(200, {"animations": anims}); return
+            if len(parts) == 3 and parts[1] == "animations":
+                try: af = bridge.life.entities.animation_file(parts[0], parts[2])
+                except ValueError: self._json(400, {"error": "Invalid animation path."}); return
+                if af is None: self._json(404, {"error": "Animation not found."}); return
+                self._send(200, "model/gltf-binary", af.read_bytes()); return
+            self._json(400, {"error": "Invalid animation path."}); return
         if path.startswith("/api/entities/") and path.endswith("/avatar"):
             raw_slug = path[len("/api/entities/"):-len("/avatar")].strip("/")
             if "%2f" in self.path.lower() or "%5c" in self.path.lower() or "%2e%2e" in self.path.lower() or ".." in raw_slug or "/" in raw_slug or "\\" in raw_slug:
@@ -2227,6 +2275,11 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "Invalid scene filename."}); return
             decoded = unquote(raw_rest)
             parts = decoded.split("/")
+            if len(parts) == 2 and parts[1] == "model":
+                try: glb = bridge.life.scene_glb_file(parts[0])
+                except ValueError: self._json(400, {"error": "Invalid scene id."}); return
+                if glb is None: self._json(404, {"error": "Scene model not found."}); return
+                self._send(200, "model/gltf-binary", glb.read_bytes()); return
             if len(parts) == 1:
                 code, sc = bridge.scene_file(parts[0])
             elif len(parts) == 2:
@@ -2255,6 +2308,8 @@ class _Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError): self._json(400, {"error": "Invalid JSON."}); return
         if path == "/api/confirm": ok = bridge.resolve_confirm(str(body.get("id") or ""), bool(body.get("approved"))); self._json(200 if ok else 404, {"ok": ok}); return
         if path == "/api/world/place": c, d = bridge.set_world_place(str(body.get("place") or ""), body.get("anchor")); self._json(c, d); return
+        if path == "/api/worlds/mode": c, d = bridge.set_world_mode(str(body.get("place") or ""), str(body.get("render_mode") or body.get("mode") or "")); self._json(c, d); return
+        if path == "/api/worlds/view3d": c, d = bridge.set_world_view_3d(body if isinstance(body, dict) else {}); self._json(c, d); return
         if path == "/api/world/interact": c, d = bridge.interact_world(str(body.get("anchor") or "")); self._json(c, d); return
         if path == "/api/world/anchors": c, d = bridge.save_world_anchor(body if isinstance(body, dict) else {}); self._json(c, d); return
         if path == "/api/world/hide": c, d = bridge.hide_world_place(str(body.get("place") or "")); self._json(c, d); return

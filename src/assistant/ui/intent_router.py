@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
-import inspect, json, time
+import inspect, json, re, time
 from collections.abc import Callable
 from typing import Any
+
+_NEGATE_SPEECH_RE = re.compile(
+    r"(?:\bdon'?t\s+speak\b|\bdo\s+not\s+speak\b|\bbolna\s+mat\b|\bmat\s+bol(?:o|na)?\b|\bsilently\b|\bchup\s+chap\b)",
+    re.IGNORECASE,
+)
+_PURE_CAM_RE = re.compile(
+    r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+)*(?:go\s+back|come\s+closer?|wapas\s+ja(?:o|iye)?|paas\s+aa(?:o|iye)?|pass\s+aa(?:o|iye)?)[.!?\s]*$",
+    re.IGNORECASE,
+)
+_CHAIR_DESK_RE = re.compile(r"\b(?:chair|kursi|cher|study\s+desk|study\s+table|\bdesk\b)\b", re.IGNORECASE)
+_BED_LOUNGE_RE = re.compile(r"\b(?:bed|lounge|so\s*jao|sojao|couch|sofa)\b", re.IGNORECASE)
 
 SPEAK_MODES = ("none", "speak_reply", "repeat_last", "say_exact")
 CAMERA_MODES = ("keep", "closeup", "room")
@@ -31,7 +42,8 @@ _CUE_ROOTS = (
     "bol", "suna", "aawaz", "awaz", "again", "agian", "agin", "repeat",
     "dobara", "baar", "silent", "quiet", "mute", "close", "zoom", "paas",
     "pass", "samne", "idhar", "back", "wapas", "waps", "door", "spot",
-    "bed", "desk", "window", "chair", "lounge", "move", "go to", "jao",
+    "bed", "desk", "window", "chair", "kursi", "cher", "table", "baith", "petho", "khidki",
+    "lounge", "move", "go to", "jao",
     "aao", "chalo",
 )
 
@@ -48,7 +60,8 @@ _ROUTER_PROMPT = (
     "\"speak agian\"/\"ek baar aur suna\"/\"dobara bol ke sunao\"->{\"s\":\"p\",\"only\":true}\n"
     "\"come close\"->{\"c\":\"in\",\"only\":true}\n"
     "\"go back to bed and explain sets silently\"->{\"c\":\"out\",\"an\":\"bed\"}\n"
-    "\"bolna mat, python samjha\"/\"how does voice recognition work?\"->{}"
+    "\"bolna mat, python samjha\"/\"how does voice recognition work?\"->{}\n"
+    "\"say I have a list of numbers\"/\"my laptop is close to crashing\"->{}"
 )
 
 
@@ -157,6 +170,19 @@ def route_turn_intent(
     else:
         print(f"[INTENT-FALLBACK] reason={fb_reason}", flush=True)
         out = _norm_intent(fallback_fn(text), text, place_ids, anchor_ids, is_voice_turn) if fallback_fn else _empty_intent(text, is_voice_turn)
+    if _NEGATE_SPEECH_RE.search(text):
+        out["speak_mode"] = "none"
+        out["say_text"] = ""
+    if out["camera"] != "keep" and _PURE_CAM_RE.match(text):
+        out["clean_prompt"] = ""
+    if _CHAIR_DESK_RE.search(text) and not _BED_LOUNGE_RE.search(text):
+        desk_id = next((a for a in ("study_desk", "desk") if a in anchor_ids), "")
+        if desk_id:
+            out["move_anchor"] = desk_id
+    elif _BED_LOUNGE_RE.search(text) and not _CHAIR_DESK_RE.search(text):
+        bed_id = next((a for a in ("bed", "lounge_spot") if a in anchor_ids), "")
+        if bed_id:
+            out["move_anchor"] = bed_id
     ms = int((time.monotonic() - t0) * 1000.0)
     print(f"[INTENT] speak={out['speak_mode']} camera={out['camera']} place={out['move_place'] or '-'} anchor={out['move_anchor'] or '-'} ({ms}ms)", flush=True)
     return out
