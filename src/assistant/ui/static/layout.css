@@ -62,7 +62,8 @@ button, input, textarea, select {
 .room-stage:hover .anchor-markers,
 .room-stage.pin-mode .anchor-markers { opacity: 1; }
 .room-stage.pin-mode { cursor: crosshair; }
-.app-shell.clean-view .anchor-markers { display: none; }
+.app-shell.clean-view .anchor-markers,
+.room-stage[data-view="closeup"] .anchor-markers { display: none; }
 
 .pin-hint {
   position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 25;

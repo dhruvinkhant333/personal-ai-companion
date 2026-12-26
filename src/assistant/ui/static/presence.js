@@ -255,6 +255,22 @@ class PresenceController {
     this._expr = { name: String(name || "neutral"), blend };
     if (this._vrm) this._vrm.setExpression(this._expr.name, blend);
   }
+  triggerGreeting() {
+    if (this._vrm && typeof this._vrm.triggerGreeting === "function") this._vrm.triggerGreeting();
+  }
+  triggerReaction(durationMs = 3000) {
+    if (this._vrm && typeof this._vrm.triggerReaction === "function") this._vrm.triggerReaction(durationMs);
+  }
+  setViewMode(mode, opts = {}) {
+    const clean = String(mode || "room").toLowerCase() === "closeup" ? "closeup" : "room";
+    if (this._root) this._root.dataset.view = clean;
+    if (this._vrm && typeof this._vrm.setViewMode === "function") this._vrm.setViewMode(clean, opts);
+  }
+  toggleViewMode() {
+    const next = (this._vrm && typeof this._vrm.toggleViewMode === "function") ? this._vrm.toggleViewMode() : "room";
+    if (this._root) this._root.dataset.view = next;
+    return next;
+  }
   setCustomScenes(files) { this._scenes = Array.isArray(files) ? files.filter((s) => typeof s === "string") : []; this._applyAssets(); }
   _swapImg(img, url) { if (url && img.dataset.src !== url) { img.src = url; img.dataset.src = url; } }
 

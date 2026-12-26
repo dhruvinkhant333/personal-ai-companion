@@ -144,13 +144,20 @@ def _fetch_mp3_with_timings(
                 timings.append({"start_ms": start_ms, "end_ms": end_ms, "w": str(chunk["text"])})
         return bytes(buf), timings
 
-    try:
-        data, timings = _run_on_edge_loop(_collect, timeout_s=timeout_s)
-    except Exception as exc:
-        raise TTSError(f"edge-tts failed: {exc}") from exc
-    if not data:
-        raise TTSError("edge-tts returned empty audio.")
-    return data, timings
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            data, timings = _run_on_edge_loop(_collect, timeout_s=timeout_s)
+            if data:
+                return data, timings
+            last_exc = TTSError("edge-tts returned empty audio.")
+        except Exception as exc:
+            last_exc = TTSError(f"edge-tts failed: {exc}")
+        if attempt == 0:
+            print(f"[TTS] edge-tts retry with fresh connector... ({last_exc})", flush=True)
+            close_edge_loop()
+    assert last_exc is not None
+    raise last_exc
 
 
 def stream_edge_chunks_to_pwcat(
@@ -229,8 +236,11 @@ def stream_edge_chunks_to_pwcat(
                     if stop_check is not None and stop_check():
                         break
                     sl = pcm[pos : pos + step]
-                    pw_proc.stdin.write(sl)
-                    pw_proc.stdin.flush()
+                    try:
+                        pw_proc.stdin.write(sl)
+                        pw_proc.stdin.flush()
+                    except (BrokenPipeError, OSError, ValueError):
+                        break
                     if first_audio_ms < 0:
                         first_audio_ms = (time.monotonic() - t0) * 1000.0
                         if on_audio_start is not None:
@@ -245,7 +255,7 @@ def stream_edge_chunks_to_pwcat(
                         _emit_mouth(smooth_rms)
         if pw_proc is not None and pw_proc.stdin is not None:
             try: pw_proc.stdin.close()
-            except OSError: pass
+            except (BrokenPipeError, OSError, ValueError): pass
         if pw_proc is not None and not (stop_check is not None and stop_check()):
             pw_proc.wait(timeout=30)
         if first_audio_ms < 0 and not (stop_check is not None and stop_check()):
@@ -330,13 +340,20 @@ def _fetch_mp3(text: str, voice: str, rate: str, timeout_s: float = _TIMEOUT_S) 
                 buf.extend(chunk["data"])
         return bytes(buf)
 
-    try:
-        data = _run_on_edge_loop(_collect, timeout_s=timeout_s)
-    except Exception as exc:
-        raise TTSError(f"edge-tts failed: {exc}") from exc
-    if not data:
-        raise TTSError("edge-tts returned empty audio.")
-    return data
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            data = _run_on_edge_loop(_collect, timeout_s=timeout_s)
+            if data:
+                return data
+            last_exc = TTSError("edge-tts returned empty audio.")
+        except Exception as exc:
+            last_exc = TTSError(f"edge-tts failed: {exc}")
+        if attempt == 0:
+            print(f"[TTS] edge-tts retry with fresh connector... ({last_exc})", flush=True)
+            close_edge_loop()
+    assert last_exc is not None
+    raise last_exc
 
 
 def _decode_mp3_to_pcm(mp3_bytes: bytes) -> bytes:

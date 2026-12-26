@@ -170,7 +170,7 @@ class TestMilestone5A(unittest.TestCase):
             )
         self.assertTrue(res.ok)
         self.assertTrue(sent[0]["think"])
-        self.assertGreaterEqual(sent[0]["options"]["num_predict"], 2048)
+        self.assertEqual(sent[0]["options"]["num_predict"], 1024)
         self.assertEqual(res.content, "final answer")
         self.assertEqual(tokens, ["final answer"])
         self.assertEqual(thinking_flags, ["yes"])

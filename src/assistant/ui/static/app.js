@@ -582,6 +582,7 @@ async function sendChat(message) {
   addBubble("user", message);
   const assistant = addBubble("assistant", "");
   let fullText = "";
+  let isReplay = false;
   const lang = activeLang();
   try {
     const res = await fetch("/api/chat", {
@@ -596,9 +597,24 @@ async function sendChat(message) {
     }
     await consumeSSE(res, (ev, data) => {
       if (ev === "state") setUIState(data.state);
-      else if (ev === "expression") AriaPresence.setExpression(data.name, data.blend);
+      else if (ev === "camera") AriaPresence.setViewMode(data.mode, { locked: Boolean(data.locked ?? (data.mode === "closeup")) });
+      else if (ev === "expression") {
+        AriaPresence.setExpression(data.name, data.blend);
+        if (String(data.name || "").toLowerCase() !== "thinking") AriaPresence.triggerReaction(3200);
+      }
       else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
-      else if (ev === "kb") attachKbChips(assistant.wrap, data.hits || []);
+      else if (ev === "audio_start") {
+        setUIState("SPEAKING");
+        if (!isReplay && settingsCtrl.isVoiceSyncEnabled() && fullText) revealSyncedText(assistant.body, fullText, data);
+      } else if (ev === "audio_end" || ev === "audio_error") {
+        AriaPresence.setAudioLevel(0);
+        if (activeRevealCancel) activeRevealCancel();
+        if (isReplay && ev === "audio_end") assistant.wrap.remove();
+        else if (isReplay && ev === "audio_error") {
+          assistant.wrap.className = "bubble error";
+          assistant.body.textContent = data.message || "Could not play audio.";
+        }
+      } else if (ev === "kb") attachKbChips(assistant.wrap, data.hits || []);
       else if (ev === "thinking") {
         if (data.notice) assistant.body.textContent = data.notice;
         else if (!fullText) assistant.body.textContent = "Thinking...";
@@ -608,6 +624,11 @@ async function sendChat(message) {
         if (data.life) applyLifeSnapshot(data.life);
         if (data.entities) applyEntitiesHud(data.entities, data.active_speaker);
       } else if (ev === "token") {
+        if (data.replay) {
+          isReplay = true;
+          assistant.body.textContent = "Speaking...";
+          return;
+        }
         fullText += data.text || "";
         renderFormattedText(assistant.body, fullText);
         feed.scrollTop = feed.scrollHeight;
@@ -622,7 +643,8 @@ async function sendChat(message) {
         assistant.wrap.className = "bubble error";
         assistant.body.textContent = data.message || "Error.";
       } else if (ev === "done") {
-        if (!fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
+        if (isReplay && assistant.wrap.isConnected) assistant.wrap.remove();
+        else if (!fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
         if (activeConfirmId) showConfirm(null);
       }
     });
@@ -737,7 +759,11 @@ async function stopVoiceStream() {
     }
     await consumeSSE(res, (ev, data) => {
       if (ev === "state") setUIState(data.state);
-      else if (ev === "expression") AriaPresence.setExpression(data.name, data.blend);
+      else if (ev === "camera") AriaPresence.setViewMode(data.mode, { locked: Boolean(data.locked ?? (data.mode === "closeup")) });
+      else if (ev === "expression") {
+        AriaPresence.setExpression(data.name, data.blend);
+        if (String(data.name || "").toLowerCase() !== "thinking") AriaPresence.triggerReaction(3200);
+      }
       else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
       else if (ev === "transcript") {
         addBubble("user", data.text || "");
@@ -842,6 +868,7 @@ newChatBtn.addEventListener("click", async () => {
     const res = await fetch("/api/session/new", { method: "POST", headers: headers(), body: JSON.stringify({}) });
     if (res.ok) {
       showWelcome();
+      AriaPresence.triggerGreeting();
       setTimeout(() => { if (openDrawerTab === "learned") loadLearning(); }, 1800);
     }
   } catch (_e) {}
@@ -853,6 +880,7 @@ reindexBtn.addEventListener("click", async () => {
   msg.body.textContent = out.ok ? String(out.data.result || "Indexed.") : `Cancelled (${out.data.status || "denied"}): ${out.data.error || "Not approved."}`;
   reindexBtn.disabled = false;
 });
+roomStage.addEventListener("dblclick", () => AriaPresence.toggleViewMode());
 pttBtn.addEventListener("click", async () => {
   if (activeRevealCancel) activeRevealCancel();
   if (!isListening) {

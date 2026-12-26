@@ -18,7 +18,7 @@
     "length_scale": 0.92,
     "lead_silence_ms": 150,
     "max_pause_ms": 110,
-    "thinking_fillers": true
+    "thinking_fillers": false
   },
   "stt": {
     "beam_size": 2,
@@ -58,7 +58,7 @@
     "worlds": {
       "home": {
         "label": "Home",
-        "description": "Cozy sunlit study room overlooking the hills",
+        "description": "Cozy sunlit study room",
         "ambient_mood": "cozy, grounded",
         "anchors": [
           {"id": "desk", "label": "Study Desk", "x": 0.30, "y": 0.72, "scale": 1.0, "posture": "seated_alert", "activity": "working at the study desk"},

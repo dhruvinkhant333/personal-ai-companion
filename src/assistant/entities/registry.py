@@ -8,18 +8,31 @@ from typing import Any
 
 _SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _AVATAR_EXTS = (".webp", ".png", ".jpg", ".jpeg")
-_EXPR_PREFIX_RE = re.compile(r"^\s*\[expr:([a-z0-9_]+)\]\s*", re.IGNORECASE)
-_EXPR_ANY_RE = re.compile(r"\[expr:([a-z0-9_]+)\]\s*", re.IGNORECASE)
+_EXPR_PREFIX_RE = re.compile(r"^\s*\[expr:([a-z0-9_-]+)\]\s*", re.IGNORECASE)
+_EXPR_ANY_RE = re.compile(r"\s*\[expr:([a-z0-9_-]+)\]\s*", re.IGNORECASE)
 
 _OLD_ARIA_PERSONA = (
     "warm, grounded, natural friend — concise, honest, never robotic or formal. "
     "Speak English or Roman Hinglish naturally."
 )
-_NEW_ARIA_PERSONA = (
+_PREV_ARIA_PERSONA = (
     "warm, sharp, playfully witty friend sitting right beside Leo — natural Hinglish/English rhythm, "
     "grounded honesty, light humor when the vibe fits (never when Leo is stressed or tired), and short "
     "conversational replies. Zero robotic support-bot phrasing."
 )
+_V3_ARIA_PERSONA = (
+    "sharp, warm, playfully teasing close friend sitting right beside Leo — catches subtext instead of "
+    "answering literally, uses crisp 1-2 line banter in casual chat (longer only when explaining a topic), "
+    "warm and grounded when Leo is tired or stressed. Matches English or casual Roman Hinglish. "
+    "Zero customer-support bot phrasing."
+)
+_NEW_ARIA_PERSONA = (
+    "polite, warm, witty close friend sitting right beside Leo — respectful (use tum/tumhara/aap in Hinglish, "
+    "never tu/tera/tere), always uses feminine Hindi verbs (baithi hoon, sun rahi hoon, karti hoon, batati hoon), "
+    "concise 1-2 line banter in casual chat (longer when explaining), warm and calm when Leo is tired or stressed. "
+    "Zero robotic support-bot phrasing."
+)
+_LEGACY_ARIA_PERSONAS = frozenset({_OLD_ARIA_PERSONA, _PREV_ARIA_PERSONA, _V3_ARIA_PERSONA})
 
 DEFAULT_EXPRESSIONS: dict[str, dict[str, Any]] = {
     "neutral": {"blend": {"neutral": 1.0}, "head_tilt": 0.0},
@@ -46,8 +59,8 @@ def extract_expression_tag(text: str) -> tuple[str | None, str]:
         m_any = _EXPR_ANY_RE.search(raw)
         if m_any:
             expr_name = m_any.group(1).strip().lower()
-    cleaned = _EXPR_ANY_RE.sub("", raw)
-    return expr_name, cleaned
+    cleaned = _EXPR_ANY_RE.sub(" ", raw)
+    return expr_name, cleaned.strip() if raw.lstrip().startswith("[") or raw.rstrip().endswith("]") else cleaned
 
 
 def strip_expression_tags(text: str) -> str:
@@ -151,7 +164,13 @@ class EntityRegistry:
                 elif slug == "aria":
                     try:
                         cur = json.loads(manifest.read_text(encoding="utf-8"))
-                        if isinstance(cur, dict) and str(cur.get("persona") or "").strip() == _OLD_ARIA_PERSONA:
+                        cur_p = str(cur.get("persona") or "").strip() if isinstance(cur, dict) else ""
+                        is_legacy = cur_p in _LEGACY_ARIA_PERSONAS or cur_p.startswith((
+                            "warm, grounded, natural friend",
+                            "warm, sharp, playfully witty friend",
+                            "sharp, warm, playfully teasing close friend",
+                        ))
+                        if isinstance(cur, dict) and is_legacy:
                             cur["persona"] = _NEW_ARIA_PERSONA
                             manifest.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
                     except (OSError, json.JSONDecodeError):

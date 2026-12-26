@@ -27,7 +27,7 @@ DEFAULT_LIFE_ROUTINES: dict[str, dict[str, str]] = {
 DEFAULT_LIFE_WORLDS: dict[str, dict[str, Any]] = {
     "home": {
         "label": "Home",
-        "description": "Cozy sunlit study room overlooking the hills",
+        "description": "Cozy sunlit study room",
         "ambient_mood": "cozy, grounded",
         "anchors": [
             {"id": "desk", "label": "Study Desk", "x": 0.30, "y": 0.72, "scale": 1.0, "posture": "seated_alert", "activity": "working at the study desk"},
@@ -113,7 +113,7 @@ class Config:
     voice_length_scale: float = 1.0
     voice_lead_silence_ms: int = 300
     voice_max_pause_ms: int = 110
-    voice_thinking_fillers: bool = True
+    voice_thinking_fillers: bool = False
     en_voice_model: str = "en_US-lessac-medium.onnx"
     hi_voice_model: str = "hi_IN-priyamvada-medium.onnx"
     ui_theme: str = "midnight"

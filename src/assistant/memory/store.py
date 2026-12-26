@@ -138,6 +138,14 @@ CREATE TABLE IF NOT EXISTS voice_fillers (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_voice_fillers_lookup ON voice_fillers(entity_id, lang, status);
+CREATE TABLE IF NOT EXISTS filler_telemetry (
+    bucket TEXT PRIMARY KEY,
+    ema_latency_ms REAL NOT NULL,
+    avg_gap_ms REAL NOT NULL DEFAULT 0,
+    avg_overrun_ms REAL NOT NULL DEFAULT 0,
+    samples INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
 """
 
 _VALID_FILLER_LANGS = frozenset({"hinglish", "en"})
@@ -352,6 +360,34 @@ class MemoryStore:
                 (int(filler_id),),
             )
         return cur.rowcount > 0
+
+    def get_filler_telemetry(self, bucket: str) -> dict[str, Any] | None:
+        key = str(bucket or "").strip().lower()
+        if not key:
+            return None
+        row = self._require_conn().execute(
+            "SELECT bucket, ema_latency_ms, avg_gap_ms, avg_overrun_ms, samples, updated_at "
+            "FROM filler_telemetry WHERE bucket = ?",
+            (key,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def upsert_filler_telemetry(
+        self, bucket: str, ema_latency_ms: float, avg_gap_ms: float, avg_overrun_ms: float, samples: int
+    ) -> dict[str, Any]:
+        key = str(bucket or "").strip().lower()
+        now = _utc_now()
+        conn = self._require_conn()
+        with conn:
+            conn.execute(
+                "INSERT INTO filler_telemetry (bucket, ema_latency_ms, avg_gap_ms, avg_overrun_ms, samples, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(bucket) DO UPDATE SET "
+                "ema_latency_ms=excluded.ema_latency_ms, avg_gap_ms=excluded.avg_gap_ms, "
+                "avg_overrun_ms=excluded.avg_overrun_ms, samples=excluded.samples, updated_at=excluded.updated_at",
+                (key, float(ema_latency_ms), float(avg_gap_ms), float(avg_overrun_ms), int(samples), now),
+            )
+        return self.get_filler_telemetry(key) or {}
 
     def add_memory(self, category: str, content: str, source: str = "user") -> dict[str, Any]:
         conn = self._require_conn()

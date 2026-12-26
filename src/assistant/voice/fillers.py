@@ -225,6 +225,113 @@ def pick_adaptive_filler(
     return random.choice(pool) if pool else None
 
 
+DEFAULT_BUCKET_LATENCY_MS: dict[str, float] = {
+    "short_query": 1800.0,
+    "medium_query": 2800.0,
+    "complex_query": 4200.0,
+}
+
+
+def get_cached_duration_ms(pcm_path: Path) -> int:
+    """Exact duration in ms for raw 24kHz mono s16le PCM (48000 bytes/sec)."""
+    try:
+        size = Path(pcm_path).stat().st_size
+    except OSError:
+        return 0
+    return max(0, int(size / 48000 * 1000))
+
+
+def classify_filler_bucket(
+    user_text: str = "", *, wav_duration_s: float = 0.0, think: bool = False, kb_triggered: bool = False
+) -> str:
+    """Classify turn into short_query | medium_query | complex_query."""
+    words = _WORD_RE.findall(str(user_text or "").strip())
+    low_words = {w.lower() for w in words}
+    if think or kb_triggered or wav_duration_s > 4.5 or len(words) > 12 or bool(low_words & _COMPLEX_CUES):
+        return "complex_query"
+    if wav_duration_s >= 2.2 or len(words) > 5:
+        return "medium_query"
+    return "short_query"
+
+
+def pick_tuned_filler(
+    store: MemoryStore,
+    entity_id: str,
+    bucket: str,
+    lang_mode: str,
+    mood_hint: str = "",
+    recent_ids: list[int] | tuple[int, ...] = (),
+    *,
+    voice_id: str = "",
+    cache_dir: Path | None = None,
+    provider: str = "edge",
+    tier_override: str | None = None,
+) -> dict[str, Any] | None:
+    """Pick cached PCM filler whose real byte duration best matches learned target lead window."""
+    if str(provider or "").strip().lower() == "none":
+        return None
+    bkey = str(bucket or "medium_query").strip().lower()
+    row_t = store.get_filler_telemetry(bkey) if hasattr(store, "get_filler_telemetry") else None
+    ema_ms = float(row_t["ema_latency_ms"]) if row_t else DEFAULT_BUCKET_LATENCY_MS.get(bkey, 2800.0)
+    target_ms = ema_ms * 0.78
+    lang = "hinglish" if str(lang_mode or "").strip().lower() in {"hi", "hinglish"} else "en"
+    stressed = is_stress_tone(mood_hint)
+    blocked = {int(x) for x in list(recent_ids)[-3:]}
+    rows = store.list_fillers(entity_id=entity_id, lang=lang, status="active", limit=150)
+
+    candidates: list[tuple[float, dict[str, Any]]] = []
+    for r in rows:
+        if int(r["id"]) in blocked:
+            continue
+        tier = str(r.get("length_tier") or "short")
+        if tier_override is not None and tier != tier_override:
+            continue
+        if tier_override is None and tier == "bridge":
+            continue
+        if stressed and str(r.get("mood") or "") == "playful":
+            continue
+        p = filler_cache_path(voice_id, str(r["text"]), cache_dir) if voice_id else None
+        if voice_id and (p is None or not p.is_file() or p.stat().st_size <= 0):
+            continue
+        dur_ms = get_cached_duration_ms(p) if p is not None else int(target_ms)
+        # Small preference bonus for calm/thinking mood when stressed.
+        mood_pen = -120.0 if (stressed and r.get("mood") in {"calm", "thinking"}) else 0.0
+        score = abs(dur_ms - target_ms) + mood_pen
+        item = dict(r)
+        item["duration_ms"] = dur_ms
+        item["target_ms"] = round(target_ms, 1)
+        candidates.append((score, item))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda pair: pair[0])
+    return candidates[0][1]
+
+
+def record_filler_outcome(
+    store: MemoryStore, bucket: str, total_wait_ms: float, gap_ms: float, overrun_ms: float
+) -> dict[str, Any]:
+    """Update filler_telemetry EMA (alpha=0.35, clamped [900, 9000]) from real turn timings."""
+    bkey = str(bucket or "medium_query").strip().lower()
+    default_ema = DEFAULT_BUCKET_LATENCY_MS.get(bkey, 2800.0)
+    prev = store.get_filler_telemetry(bkey)
+    cur_ema = float(prev["ema_latency_ms"]) if prev else default_ema
+    cur_gap = float(prev["avg_gap_ms"]) if prev else 0.0
+    cur_over = float(prev["avg_overrun_ms"]) if prev else 0.0
+    samples = int(prev["samples"]) if prev else 0
+
+    g = max(0.0, float(gap_ms))
+    o = max(0.0, float(overrun_ms))
+    w = max(0.0, float(total_wait_ms))
+    # Positive gap nudges target up; overrun nudges target down cleanly.
+    sample_ms = max(900.0, min(9000.0, (w if w > 0 else cur_ema) + g * 0.5 - o * 0.5))
+    alpha = 0.35
+    new_ema = max(900.0, min(9000.0, cur_ema * (1.0 - alpha) + sample_ms * alpha))
+    new_samples = samples + 1
+    new_gap = (cur_gap * samples + g) / new_samples
+    new_over = (cur_over * samples + o) / new_samples
+    return store.upsert_filler_telemetry(bkey, round(new_ema, 1), round(new_gap, 1), round(new_over, 1), new_samples)
+
+
 def pick_filler(
     store: MemoryStore,
     entity_id: str,

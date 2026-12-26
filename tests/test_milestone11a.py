@@ -418,6 +418,7 @@ class Milestone11ATests(unittest.TestCase):
                     return OllamaResult(ok=True, content="{}")
 
             srv, base = self._start_server(client=_TimedLLM())
+            srv.bridge.thinking_fillers = True
             try:
                 wav = self.root / f"mic_{int(slow_llm)}.wav"
                 wav.write_bytes(b"RIFF" + b"\x00" * 40)
@@ -433,10 +434,8 @@ class Milestone11ATests(unittest.TestCase):
                      patch("assistant.voice.audio._stop_process"), \
                      patch("assistant.voice.providers.edge_provider.stream_edge_chunks_to_pwcat", return_value=(5.0, [])):
                     srv.bridge.stream_voice_stop(fake_proc, wav, "en", lambda ev, d: events.append((ev, d)))
-                if slow_llm:
-                    self.assertEqual(len(played), 2, f"Expected Stage-1 + 1 bridge, got {len(played)}")
-                else:
-                    self.assertEqual(len(played), 1, f"Expected Stage-1 only when LLM is fast, got {len(played)}")
+                # Max 1 ultra-short filler per complex turn — never stacks bridge fillers back-to-back.
+                self.assertEqual(len(played), 1, f"Expected max 1 short filler, got {len(played)}")
             finally:
                 self._stop_server(srv)
 
@@ -472,14 +471,15 @@ class Milestone11ATests(unittest.TestCase):
 
     def test_vrm_stage_anime_cel_pose_and_snappy_mouth_settings(self) -> None:
         src = (STATIC_DIR / "vrm_stage.js").read_text(encoding="utf-8")
+        motion = (STATIC_DIR / "vrm_motion.js").read_text(encoding="utf-8")
         # Narrow flat anime FOV (24 deg)
         self.assertIn("PerspectiveCamera(24,", src)
-        # Downward arm-rest signs (left negative Z, right positive Z)
-        self.assertIn("lArm.rotation.set(0.06, 0.04, -this._armDrop", src)
-        self.assertIn("rArm.rotation.set(0.06, -0.04, this._armDrop", src)
+        # Downward arm-rest signs (left negative Z, right positive Z) in vrm_motion.js
+        self.assertIn("lArmZ = -(base.armDrop", motion)
+        self.assertIn("rArmZ = base.armDrop", motion)
         # Relaxed elbow bend + shoulder droop
-        self.assertIn("leftLowerArm", src)
-        self.assertIn("leftShoulder", src)
+        self.assertIn("leftLowerArm", motion)
+        self.assertIn("leftShoulder", motion)
         # MToon cel-shading + crisp dark ink outlines
         self.assertIn("shadingToonyFactor = 0.94", src)
         self.assertIn("shadingShiftFactor = -0.08", src)
@@ -523,9 +523,10 @@ class Milestone11ATests(unittest.TestCase):
                 return OllamaResult(ok=True, content="{}")
 
         srv, _base = self._start_server(client=_FastLLM())
+        srv.bridge.thinking_fillers = True
         try:
-            # Long WAV (>= 2.2s): filler MUST start BEFORE slow Whisper STT returns.
-            long_wav = _make_wav(self.root / "long.wav", 2.8)
+            # Long WAV (>4.5s complex): single ultra-short filler MUST start BEFORE slow Whisper STT returns.
+            long_wav = _make_wav(self.root / "long.wav", 5.0)
             stt_done = threading.Event()
             filler_started_before_stt = []
             def _slow_stt(*_a, **_kw):

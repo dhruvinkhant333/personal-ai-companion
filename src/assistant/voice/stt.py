@@ -70,8 +70,9 @@ def transcribe_wav(
         "language": language,
         "vad_filter": True,
         "beam_size": beam_size,
-        "initial_prompt": initial_prompt,
     }
+    if initial_prompt:
+        core_kwargs["initial_prompt"] = initial_prompt
     try:
         segments, info = model.transcribe(
             str(path),
@@ -81,7 +82,11 @@ def transcribe_wav(
             no_repeat_ngram_size=no_repeat_ngram_size,
         )
     except TypeError:
-        segments, info = model.transcribe(str(path), **core_kwargs)
+        try:
+            segments, info = model.transcribe(str(path), **core_kwargs)
+        except TypeError:
+            core_kwargs.pop("initial_prompt", None)
+            segments, info = model.transcribe(str(path), **core_kwargs)
     parts = [text for seg in segments if (text := seg.text.strip())]
     transcript = " ".join(parts)
     detected = getattr(info, "language", None) or language or "unknown"

@@ -44,16 +44,21 @@ def unregister_playback_proc(proc: subprocess.Popen[bytes]) -> None:
 
 
 def stop_active_playback() -> int:
-    """Terminate/kill all active playback processes immediately; return count."""
+    """Terminate/kill all active playback processes immediately; suppress pipe errors."""
     with _ACTIVE_PLAY_LOCK:
         procs = list(_ACTIVE_PLAY_PROCS)
         _ACTIVE_PLAY_PROCS.clear()
     for proc in procs:
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except (BrokenPipeError, OSError, ValueError):
+                pass
         if proc.poll() is not None:
             continue
         try:
             proc.terminate()
-        except OSError:
+        except (BrokenPipeError, OSError):
             continue
         try:
             proc.wait(timeout=0.4)
@@ -62,7 +67,7 @@ def stop_active_playback() -> int:
             pass
         try:
             proc.kill()
-        except OSError:
+        except (BrokenPipeError, OSError):
             continue
         try:
             proc.wait(timeout=0.4)
@@ -315,18 +320,21 @@ def play_pcm_stream(
                         break
                     sl = chunk[pos : pos + frame_bytes] if on_mouth is not None else chunk
                     pos += len(sl)
-                    if not wrote_lead:
-                        if silence:
-                            proc.stdin.write(silence)
-                        wrote_lead = True
-                        proc.stdin.write(sl)
-                        proc.stdin.flush()
-                        if on_start is not None:
-                            try: on_start()
-                            except Exception: pass
-                    else:
-                        proc.stdin.write(sl)
-                        proc.stdin.flush()
+                    try:
+                        if not wrote_lead:
+                            if silence:
+                                proc.stdin.write(silence)
+                            wrote_lead = True
+                            proc.stdin.write(sl)
+                            proc.stdin.flush()
+                            if on_start is not None:
+                                try: on_start()
+                                except Exception: pass
+                        else:
+                            proc.stdin.write(sl)
+                            proc.stdin.flush()
+                    except (BrokenPipeError, OSError, ValueError):
+                        return
                     if on_mouth is not None:
                         raw = compute_pcm_rms(sl)
                         alpha = 0.80 if raw > smooth_rms else 0.55
@@ -334,7 +342,7 @@ def play_pcm_stream(
                         _emit_mouth(smooth_rms)
             try:
                 proc.stdin.close()
-            except OSError:
+            except (BrokenPipeError, OSError, ValueError):
                 pass
             if eff_stop is not None and eff_stop.is_set():
                 return
@@ -345,8 +353,8 @@ def play_pcm_stream(
                 detail = _read_stderr_snippet(proc)
                 raise AudioError(f"{CAT_CMD} exited with status {proc.returncode}" + (f": {detail}" if detail else ""))
             return
-        except OSError as exc:
-            if eff_stop is not None and eff_stop.is_set():
+        except (BrokenPipeError, OSError) as exc:
+            if eff_stop is not None and eff_stop.is_set() or isinstance(exc, BrokenPipeError):
                 return
             raise AudioError(f"Failed to stream via {CAT_CMD}: {exc}") from exc
         finally:

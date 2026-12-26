@@ -69,8 +69,9 @@ class OllamaClient:
         think: bool,
         response_format: dict[str, Any] | str | None = None,
         temperature: float | None = None,
+        num_predict: int | None = None,
     ) -> dict[str, Any]:
-        num_predict = max(self.num_predict, 2048) if think else self.num_predict
+        max_toks = int(num_predict) if num_predict is not None else (1024 if think else min(self.num_predict, 512))
         if temperature is not None:
             temp = float(temperature)
         else:
@@ -80,7 +81,7 @@ class OllamaClient:
             "messages": messages,
             "stream": stream,
             "think": bool(think),
-            "options": {"num_ctx": self.num_ctx, "num_predict": num_predict, "temperature": temp},
+            "options": {"num_ctx": self.num_ctx, "num_predict": max_toks, "temperature": temp},
         }
         if response_format is not None:
             payload["format"] = response_format
@@ -105,8 +106,9 @@ class OllamaClient:
             pass
         return "think" in err_body.lower()
 
-    def _post_chat(self, payload: dict[str, Any]) -> str:
-        with urlopen(self._build_request(payload), timeout=self.timeout_s) as resp:
+    def _post_chat(self, payload: dict[str, Any], timeout_s: float | None = None) -> str:
+        t = self.timeout_s if timeout_s is None else float(timeout_s)
+        with urlopen(self._build_request(payload), timeout=t) as resp:
             return _extract_content(json.loads(resp.read().decode("utf-8")))
 
     def _stream_chat(
@@ -166,16 +168,20 @@ class OllamaClient:
         messages: list[dict[str, Any]],
         model: str | None = None,
         think: bool = False,
+        format: dict[str, Any] | str | None = None,
         response_format: dict[str, Any] | str | None = None,
         temperature: float | None = None,
+        num_predict: int | None = None,
+        timeout_s: float | None = None,
     ) -> OllamaResult:
         """Send a non-streaming chat request to the local Ollama endpoint."""
         m = model or self.model
+        fmt = format if format is not None else response_format
         payload = self._build_payload(
             messages, m, stream=False, think=think,
-            response_format=response_format, temperature=temperature,
+            response_format=fmt, temperature=temperature, num_predict=num_predict,
         )
-        return self._execute(payload, m, self._post_chat)
+        return self._execute(payload, m, lambda p: self._post_chat(p, timeout_s=timeout_s))
 
     def chat_stream(
         self,
@@ -184,10 +190,13 @@ class OllamaClient:
         think: bool = False,
         on_token: Callable[[str], None] | None = None,
         on_thinking: Callable[[], None] | None = None,
+        format: dict[str, Any] | str | None = None,
+        response_format: dict[str, Any] | str | None = None,
     ) -> OllamaResult:
         """Stream NDJSON chat tokens from the local Ollama endpoint."""
         m = model or self.model
-        payload = self._build_payload(messages, m, stream=True, think=think)
+        fmt = format if format is not None else response_format
+        payload = self._build_payload(messages, m, stream=True, think=think, response_format=fmt)
         return self._execute(
             payload, m, lambda p: self._stream_chat(p, on_token, on_thinking)
         )
