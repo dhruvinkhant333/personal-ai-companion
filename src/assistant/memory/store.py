@@ -146,6 +146,34 @@ CREATE TABLE IF NOT EXISTS filler_telemetry (
     samples INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS style_exemplars (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_id TEXT NOT NULL DEFAULT 'aria',
+    lang TEXT NOT NULL DEFAULT 'hinglish',
+    vibe TEXT NOT NULL DEFAULT '',
+    user_text TEXT NOT NULL,
+    assistant_reply TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'upvote',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_style_exemplars_lookup ON style_exemplars(entity_id, lang, id);
+CREATE VIRTUAL TABLE IF NOT EXISTS style_exemplars_fts USING fts5(
+    user_text, assistant_reply, content='style_exemplars', content_rowid='id'
+);
+CREATE TRIGGER IF NOT EXISTS style_exemplars_ai AFTER INSERT ON style_exemplars BEGIN
+    INSERT INTO style_exemplars_fts(rowid, user_text, assistant_reply)
+    VALUES (new.id, new.user_text, new.assistant_reply);
+END;
+CREATE TRIGGER IF NOT EXISTS style_exemplars_ad AFTER DELETE ON style_exemplars BEGIN
+    INSERT INTO style_exemplars_fts(style_exemplars_fts, rowid, user_text, assistant_reply)
+    VALUES ('delete', old.id, old.user_text, old.assistant_reply);
+END;
+CREATE TRIGGER IF NOT EXISTS style_exemplars_au AFTER UPDATE ON style_exemplars BEGIN
+    INSERT INTO style_exemplars_fts(style_exemplars_fts, rowid, user_text, assistant_reply)
+    VALUES ('delete', old.id, old.user_text, old.assistant_reply);
+    INSERT INTO style_exemplars_fts(rowid, user_text, assistant_reply)
+    VALUES (new.id, new.user_text, new.assistant_reply);
+END;
 """
 
 _VALID_FILLER_LANGS = frozenset({"hinglish", "en"})
@@ -840,6 +868,124 @@ class MemoryStore:
             if best is None or score > best[0]:
                 best = (score, pid, aid)
         return (best[1], best[2]) if best is not None else None
+
+    def add_style_exemplar(
+        self,
+        entity_id: str,
+        user_text: str,
+        assistant_reply: str,
+        lang: str = "hinglish",
+        vibe: str = "",
+        source: str = "upvote",
+    ) -> dict[str, Any]:
+        eid = str(entity_id or "aria").strip().lower() or "aria"
+        u_txt = str(user_text or "").strip()
+        a_txt = str(assistant_reply or "").strip()
+        if not u_txt or not a_txt:
+            raise ValueError("user_text and assistant_reply are required.")
+        norm_lang = str(lang or "hinglish").strip().lower()
+        if norm_lang not in {"en", "hinglish"}:
+            norm_lang = "hinglish"
+        norm_src = str(source or "upvote").strip().lower()
+        if norm_src not in {"upvote", "edit"}:
+            norm_src = "upvote"
+        norm_vibe = str(vibe or "").strip().lower()[:40]
+        now = _utc_now()
+        conn = self._require_conn()
+        with conn:
+            cur = conn.execute(
+                "INSERT INTO style_exemplars (entity_id, lang, vibe, user_text, assistant_reply, source, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (eid, norm_lang, norm_vibe, u_txt, a_txt, norm_src, now),
+            )
+            row_id = int(cur.lastrowid or 0)
+        return {
+            "id": row_id,
+            "entity_id": eid,
+            "lang": norm_lang,
+            "vibe": norm_vibe,
+            "user_text": u_txt,
+            "assistant_reply": a_txt,
+            "source": norm_src,
+            "created_at": now,
+        }
+
+    def list_style_exemplars(self, entity_id: str = "aria", limit: int = 50) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        eid = str(entity_id or "aria").strip().lower() or "aria"
+        rows = self._require_conn().execute(
+            "SELECT id, entity_id, lang, vibe, user_text, assistant_reply, source, created_at "
+            "FROM style_exemplars WHERE entity_id = ? ORDER BY id DESC LIMIT ?",
+            (eid, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_style_exemplar(self, exemplar_id: int) -> bool:
+        conn = self._require_conn()
+        with conn:
+            cur = conn.execute("DELETE FROM style_exemplars WHERE id = ?", (int(exemplar_id),))
+        return cur.rowcount > 0
+
+    def search_style_exemplars(
+        self,
+        query_text: str,
+        entity_id: str = "aria",
+        lang: str | None = None,
+        limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        eid = str(entity_id or "aria").strip().lower() or "aria"
+        norm_lang = str(lang or "").strip().lower() if lang else None
+        if norm_lang not in {None, "en", "hinglish"}:
+            norm_lang = None
+        cleaned = re.sub(r"\s+", " ", str(query_text or "").strip()).lower().rstrip("!.?,")
+        tokens = [tok for tok in _TOKEN_RE.findall(cleaned) if len(tok) >= 2 and tok not in _STOPWORDS]
+        conn = self._require_conn()
+        rows: list[sqlite3.Row] = []
+        if tokens:
+            fts_query = " OR ".join(f'"{tok}"' for tok in dict.fromkeys(tokens))
+            if norm_lang:
+                rows = conn.execute(
+                    "SELECT s.id, s.entity_id, s.lang, s.vibe, s.user_text, s.assistant_reply, s.source, s.created_at, "
+                    "bm25(style_exemplars_fts) AS rank "
+                    "FROM style_exemplars_fts JOIN style_exemplars s ON s.id = style_exemplars_fts.rowid "
+                    "WHERE style_exemplars_fts MATCH ? AND s.entity_id = ? AND s.lang = ? "
+                    "ORDER BY rank ASC, s.id DESC LIMIT ?",
+                    (fts_query, eid, norm_lang, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT s.id, s.entity_id, s.lang, s.vibe, s.user_text, s.assistant_reply, s.source, s.created_at, "
+                    "bm25(style_exemplars_fts) AS rank "
+                    "FROM style_exemplars_fts JOIN style_exemplars s ON s.id = style_exemplars_fts.rowid "
+                    "WHERE style_exemplars_fts MATCH ? AND s.entity_id = ? "
+                    "ORDER BY rank ASC, s.id DESC LIMIT ?",
+                    (fts_query, eid, limit),
+                ).fetchall()
+        if rows:
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                item.pop("rank", None)
+                out.append(item)
+            return out
+        # Fallback: up to 2 most recent exemplars for (entity_id, lang) so even 2-3 edits immediately shape tone.
+        fb_limit = min(2, limit)
+        if norm_lang:
+            fb_rows = conn.execute(
+                "SELECT id, entity_id, lang, vibe, user_text, assistant_reply, source, created_at "
+                "FROM style_exemplars WHERE entity_id = ? AND lang = ? ORDER BY id DESC LIMIT ?",
+                (eid, norm_lang, fb_limit),
+            ).fetchall()
+        else:
+            fb_rows = conn.execute(
+                "SELECT id, entity_id, lang, vibe, user_text, assistant_reply, source, created_at "
+                "FROM style_exemplars WHERE entity_id = ? ORDER BY id DESC LIMIT ?",
+                (eid, fb_limit),
+            ).fetchall()
+        return [dict(r) for r in fb_rows]
 
     def close(self) -> None:
         if self._conn is not None:

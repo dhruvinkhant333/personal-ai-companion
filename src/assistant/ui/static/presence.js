@@ -51,6 +51,7 @@ class PresenceController {
     this._places = [];
     this._state = "IDLE";
     this._theme = "midnight";
+    this._stageMode = "portrait";
     this._scenes = [];
     this._hasBg = false;
     this._interactCb = null;
@@ -77,6 +78,7 @@ class PresenceController {
     if (!containerEl) return this;
     this.destroy();
     this._root = containerEl;
+    containerEl.dataset.stageMode = this._stageMode;
     containerEl.textContent = "";
     this._canvas = document.createElement("canvas");
     this._canvas.className = "room-canvas";
@@ -156,6 +158,7 @@ class PresenceController {
       }
       this._vrm = stage;
       this._vrmReady = true;
+      if (typeof this._vrm.setStageMode === "function") this._vrm.setStageMode(this._stageMode);
       if (typeof this._vrm.setOnProjectedPins === "function") {
         this._vrm.setOnProjectedPins((items) => this._applyProjectedPins(items));
       }
@@ -192,6 +195,17 @@ class PresenceController {
   getView3dState() { return this._vrm?.getView3dState ? this._vrm.getView3dState() : null; }
   resetView3d() { return this._vrm?.resetView3d ? this._vrm.resetView3d() : null; }
   isModeB() { return this._isModeB(); }
+  isPortrait() { return this._stageMode === "portrait"; }
+  getStageMode() { return this._stageMode; }
+  setStageMode(mode) {
+    const clean = String(mode || "portrait").toLowerCase() === "world" ? "world" : "portrait";
+    this._stageMode = clean;
+    if (this._root) this._root.dataset.stageMode = clean;
+    if (this._vrm && typeof this._vrm.setStageMode === "function") this._vrm.setStageMode(clean);
+    this._applyAssets();
+    this._renderOccupants();
+    this._renderMarkers();
+  }
   setLife(snap) {
     if (snap && typeof snap === "object") {
       this._life = { ...this._life, ...snap };
@@ -202,6 +216,11 @@ class PresenceController {
   }
   setWorld(payload) {
     if (!payload || typeof payload !== "object") return;
+    if (payload.stage_mode === "portrait" || payload.stage_mode === "world") {
+      this._stageMode = payload.stage_mode;
+      if (this._root) this._root.dataset.stageMode = this._stageMode;
+      if (this._vrm && typeof this._vrm.setStageMode === "function") this._vrm.setStageMode(this._stageMode);
+    }
     if (Array.isArray(payload.places)) this._places = payload.places;
     if (payload.life && typeof payload.life === "object") this._life = { ...this._life, ...payload.life };
     if (Array.isArray(payload.occupants)) this._occupants = payload.occupants;
@@ -229,6 +248,7 @@ class PresenceController {
 
   _renderOccupants() {
     if (!this._occLayer) return;
+    if (this._stageMode === "portrait") { this._occLayer.textContent = ""; return; }
     const occs = Array.isArray(this._occupants) ? this._occupants : [];
     this._occLayer.textContent = "";
     for (const o of occs) {
@@ -268,9 +288,9 @@ class PresenceController {
     this._audio = Math.max(0, Math.min(1, Number(level) || 0));
     if (this._vrm) this._vrm.setAudioLevel(this._audio);
   }
-  setExpression(name, blend = null) {
+  setExpression(name, blend = null, opts = {}) {
     this._expr = { name: String(name || "neutral"), blend };
-    if (this._vrm) this._vrm.setExpression(this._expr.name, blend);
+    if (this._vrm) this._vrm.setExpression(this._expr.name, blend, opts);
   }
   triggerGreeting() {
     if (this._vrm && typeof this._vrm.triggerGreeting === "function") this._vrm.triggerGreeting();
@@ -297,6 +317,7 @@ class PresenceController {
   }
 
   _isModeB() {
+    if (this._stageMode === "portrait") return false;
     const place = this._activePlace();
     const mode = String(this._life.render_mode || place?.render_mode || "2d").toLowerCase();
     return Boolean(this._vrmReady) && (mode === "3d_starter" || mode === "3d_glb");
@@ -306,26 +327,30 @@ class PresenceController {
     if (!this._bgImg || !this._fgImg || !this._spriteWrap || !this._spriteImg) return;
     const place = this._activePlace();
     const pid = this._life.place_id || "home";
+    const portrait = this._stageMode === "portrait";
     const modeB = this._isModeB();
-    if (this._root) this._root.dataset.renderMode = modeB ? String(this._life.render_mode || place?.render_mode || "3d_starter") : "2d";
+    if (this._root) {
+      this._root.dataset.stageMode = this._stageMode;
+      this._root.dataset.renderMode = portrait ? "portrait" : (modeB ? String(this._life.render_mode || place?.render_mode || "3d_starter") : "2d");
+    }
     let bg = this._life.bg_url || place?.bg_url || null;
     if (!bg && pid === "home") bg = findFlatAsset(this._scenes, [this._life.scene_id || "", this._life.time_slot || "", "room"]);
-    this._hasBg = Boolean(bg) && !modeB;
-    if (!modeB) this._swapImg(this._bgImg, bg);
-    this._bgImg.classList.toggle("hidden", modeB || !bg);
+    this._hasBg = Boolean(bg) && !modeB && !portrait;
+    if (!modeB && !portrait) this._swapImg(this._bgImg, bg);
+    this._bgImg.classList.toggle("hidden", portrait || modeB || !bg);
 
     const fg = this._life.fg_url || place?.fg_url || null;
-    if (!modeB) this._swapImg(this._fgImg, fg);
-    this._fgImg.classList.toggle("hidden", modeB || !fg);
+    if (!modeB && !portrait) this._swapImg(this._fgImg, fg);
+    this._fgImg.classList.toggle("hidden", portrait || modeB || !fg);
 
     const stems = [`aria_${String(this._life.posture || "").toLowerCase()}`, `aria_${this._state.toLowerCase()}`, "aria_idle", "aria"];
     const sp = this._vrmReady ? null : ((place && findUrlByStem(place.sprites, stems)) || findFlatAsset(this._scenes, stems));
     this._swapImg(this._spriteImg, sp);
     this._spriteWrap.classList.toggle("hidden", !sp);
 
-    const ax = Number(this._life.anchor_x ?? 0.31);
-    const ay = Number(this._life.anchor_y ?? 0.72);
-    const sc = Number(this._life.anchor_scale ?? 1.0);
+    const ax = portrait ? 0.33 : Number(this._life.anchor_x ?? 0.31);
+    const ay = portrait ? 0.80 : Number(this._life.anchor_y ?? 0.72);
+    const sc = portrait ? 1.05 : Number(this._life.anchor_scale ?? 1.0);
     this._spriteWrap.style.left = `${(ax * 100).toFixed(1)}%`;
     this._spriteWrap.style.bottom = `${Math.max(0, (1 - ay) * 65).toFixed(1)}%`;
     this._spriteWrap.style.setProperty("--anchor-scale", String(sc));
@@ -352,6 +377,11 @@ class PresenceController {
 
   _renderMarkers() {
     if (!this._markers) return;
+    if (this._stageMode === "portrait") {
+      this._markers.textContent = "";
+      this._pinEls = new Map();
+      return;
+    }
     const place = this._activePlace();
     const modeB = this._isModeB();
     const a3d = Array.isArray(place?.anchors_3d) && place.anchors_3d.length ? place.anchors_3d : [];
@@ -546,6 +576,40 @@ class PresenceController {
     this._drawMotes(ctx, w, h, warm ? "rgba(255,210,145,A)" : "rgba(140,220,255,A)");
   }
 
+  _drawPortraitBackdrop(ctx, w, h, warm) {
+    const base = ctx.createLinearGradient(0, 0, w, h);
+    if (warm) {
+      base.addColorStop(0, "#241916");
+      base.addColorStop(0.55, "#191112");
+      base.addColorStop(1, "#0f0a0a");
+    } else {
+      base.addColorStop(0, "#141c33");
+      base.addColorStop(0.55, "#0d1324");
+      base.addColorStop(1, "#070a13");
+    }
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, w, h);
+    const breathe = 1 + 0.03 * Math.sin(this._t * 0.9);
+    const cx = w * 0.33, cy = h * 0.42, rad = Math.max(w, h) * 0.46 * breathe;
+    const key = ctx.createRadialGradient(cx, cy, rad * 0.04, cx, cy, rad);
+    if (warm) {
+      key.addColorStop(0, "rgba(245,185,95,0.22)");
+      key.addColorStop(0.42, "rgba(186,120,76,0.10)");
+      key.addColorStop(1, "rgba(0,0,0,0)");
+    } else {
+      key.addColorStop(0, "rgba(116,138,224,0.22)");
+      key.addColorStop(0.42, "rgba(96,124,188,0.10)");
+      key.addColorStop(1, "rgba(0,0,0,0)");
+    }
+    ctx.fillStyle = key;
+    ctx.fillRect(0, 0, w, h);
+    const rim = ctx.createRadialGradient(w * 0.14, h * 0.22, 10, w * 0.14, h * 0.22, Math.min(w, h) * 0.55);
+    rim.addColorStop(0, warm ? "rgba(255,214,165,0.11)" : "rgba(148,176,255,0.10)");
+    rim.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = rim;
+    ctx.fillRect(0, 0, w, h);
+  }
+
   _draw() {
     const ctx = this._ctx;
     if (!ctx) return;
@@ -553,6 +617,10 @@ class PresenceController {
     const p = SLOTS[this._life.time_slot] || SLOTS.night;
     const pid = this._life.place_id || "home";
     ctx.clearRect(0, 0, w, h);
+    if (this._stageMode === "portrait") {
+      this._drawPortraitBackdrop(ctx, w, h, warm);
+      return;
+    }
     if (this._isModeB()) return;
     if (!this._hasBg) {
       if (pid === "garden") this._drawGarden(ctx, w, h, p, warm);

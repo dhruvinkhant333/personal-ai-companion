@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import os
 from pathlib import Path
 from typing import Any
@@ -71,22 +72,22 @@ def transcribe_wav(
         "vad_filter": True,
         "beam_size": beam_size,
     }
+    opt_kwargs: dict[str, Any] = {
+        "condition_on_previous_text": condition_on_previous_text,
+        "repetition_penalty": repetition_penalty,
+        "no_repeat_ngram_size": no_repeat_ngram_size,
+    }
     if initial_prompt:
-        core_kwargs["initial_prompt"] = initial_prompt
+        opt_kwargs["initial_prompt"] = initial_prompt
     try:
-        segments, info = model.transcribe(
-            str(path),
-            **core_kwargs,
-            condition_on_previous_text=condition_on_previous_text,
-            repetition_penalty=repetition_penalty,
-            no_repeat_ngram_size=no_repeat_ngram_size,
-        )
-    except TypeError:
-        try:
-            segments, info = model.transcribe(str(path), **core_kwargs)
-        except TypeError:
-            core_kwargs.pop("initial_prompt", None)
-            segments, info = model.transcribe(str(path), **core_kwargs)
+        params = inspect.signature(model.transcribe).parameters
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        for k, v in opt_kwargs.items():
+            if has_var_kw or k in params:
+                core_kwargs[k] = v
+    except (TypeError, ValueError):
+        core_kwargs.update(opt_kwargs)
+    segments, info = model.transcribe(str(path), **core_kwargs)
     parts = [text for seg in segments if (text := seg.text.strip())]
     transcript = " ".join(parts)
     detected = getattr(info, "language", None) or language or "unknown"

@@ -210,21 +210,30 @@
         <div id="settings-worlds" class="settings-pane hidden">
           <!-- Level 1: Clean switch view -->
           <div id="worlds-level-switch" class="worlds-level">
-            <label class="toggle-row">
-              <span>Auto Routine</span>
-              <input id="world-auto-toggle" type="checkbox" checked />
-            </label>
-            <label id="world-3d-row" class="toggle-row">
-              <span>3D Room</span>
-              <input id="world-3d-toggle" type="checkbox" checked />
-            </label>
-            <div id="world-glb-badge" class="tag-chip mono hidden">3D Model (scene.glb)</div>
-            <div class="settings-section-label">Places</div>
-            <div id="world-places-grid" class="settings-chips"></div>
-            <button type="button" id="world-edit-open" class="row-nav-btn">
-              <span>Edit Scene</span>
-              <span aria-hidden="true">▸</span>
-            </button>
+            <div class="settings-row">
+              <span>Stage</span>
+              <div class="pill-group" role="group" aria-label="Stage mode">
+                <button type="button" class="mini-seg active" data-stage-mode="portrait">Portrait Focus</button>
+                <button type="button" class="mini-seg" data-stage-mode="world">Worlds (2D/3D)</button>
+              </div>
+            </div>
+            <div id="worlds-controls-wrap" class="worlds-level hidden">
+              <label class="toggle-row">
+                <span>Auto Routine</span>
+                <input id="world-auto-toggle" type="checkbox" checked />
+              </label>
+              <label id="world-3d-row" class="toggle-row">
+                <span>3D Room</span>
+                <input id="world-3d-toggle" type="checkbox" checked />
+              </label>
+              <div id="world-glb-badge" class="tag-chip mono hidden">3D Model (scene.glb)</div>
+              <div class="settings-section-label">Places</div>
+              <div id="world-places-grid" class="settings-chips"></div>
+              <button type="button" id="world-edit-open" class="row-nav-btn">
+                <span>Edit Scene</span>
+                <span aria-hidden="true">▸</span>
+              </button>
+            </div>
           </div>
 
           <!-- Level 2: Edit Scene sub-view -->
@@ -283,6 +292,22 @@
             </div>
             <span class="summary-card-arrow">Manage ▸</span>
           </button>
+          <div class="settings-row">
+            <span>Thinking Mode</span>
+            <div class="pill-group" role="group" aria-label="Think mode">
+              <button type="button" class="mini-seg active" data-think="auto">Auto</button>
+              <button type="button" class="mini-seg" data-think="on">On</button>
+              <button type="button" class="mini-seg" data-think="off">Off</button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <span>Reply Language</span>
+            <div class="pill-group" role="group" aria-label="Voice language">
+              <button type="button" class="mini-seg" data-lang="auto">Auto</button>
+              <button type="button" class="mini-seg active" data-lang="en">EN</button>
+              <button type="button" class="mini-seg" data-lang="hinglish">Hinglish</button>
+            </div>
+          </div>
           <label class="toggle-row">
             <span>Voice-Synced Text</span>
             <input id="voice-sync-toggle" type="checkbox" checked />
@@ -295,6 +320,7 @@
           <div class="info-kv mono">
             <span class="info-k">Persona</span><span id="info-persona" class="info-v">Aria</span>
             <span class="info-k">Model</span><span id="info-model" class="info-v">—</span>
+            <span class="info-k">KB</span><span id="info-kb" class="info-v">—</span>
             <span class="info-k">Voice</span><span id="info-voice" class="info-v">—</span>
           </div>
           <button type="button" id="reindex-btn" class="hud-btn" title="Re-index project files into local knowledge DB (asks approval)">Re-index KB</button>
@@ -326,44 +352,21 @@
       </div>
 
       <form id="chat-form" class="composer-wrap" autocomplete="off">
-        <div class="command-pill">
+        <div class="command-pill compact-composer">
           <textarea id="chat-input" rows="1" placeholder="Ask anything or use voice..."></textarea>
-          <div class="pill-controls">
-            <div class="inline-controls">
-              <div class="pill-group" role="group" aria-label="Think mode">
-                <button type="button" class="mini-seg active" data-think="auto">Auto</button>
-                <button type="button" class="mini-seg" data-think="on">On</button>
-                <button type="button" class="mini-seg" data-think="off">Off</button>
-              </div>
-              <div class="pill-group" role="group" aria-label="Voice language">
-                <button type="button" class="mini-seg active" data-lang="en">EN</button>
-                <button type="button" class="mini-seg" data-lang="hinglish">Hinglish</button>
-              </div>
-            </div>
-            <div class="action-controls">
-              <span id="voice-status" class="voice-hint mono" title="Voice status"></span>
-              <button type="button" id="ptt-btn" class="mic-btn" aria-pressed="false" title="Push to talk" aria-label="Push to talk">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <rect x="9" y="3" width="6" height="11" rx="3"></rect>
-                  <path d="M5 11a7 7 0 0 0 14 0"></path>
-                  <line x1="12" y1="18" x2="12" y2="21"></line>
-                </svg>
-              </button>
-              <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">Send</button>
-            </div>
+          <div class="action-controls">
+            <span id="voice-status" class="voice-hint mono" title="Voice status"></span>
+            <button type="button" id="ptt-btn" class="mic-btn" aria-pressed="false" title="Push to talk" aria-label="Push to talk">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+                <path d="M5 11a7 7 0 0 0 14 0"></path>
+                <line x1="12" y1="18" x2="12" y2="21"></line>
+              </svg>
+            </button>
+            <button type="submit" id="send-btn" class="send-btn" aria-label="Send message">Send</button>
           </div>
         </div>
       </form>
-
-      <footer class="panel-footer mono">
-        <span id="model-chip">—</span>
-        <span class="dot-sep">·</span>
-        <span id="kb-chip">KB 0</span>
-        <span class="dot-sep">·</span>
-        <span id="voice-engine">edge</span>
-        <span class="dot-sep">·</span>
-        <span id="stage-info">+4%</span>
-      </footer>
     </section>
   </div>
 

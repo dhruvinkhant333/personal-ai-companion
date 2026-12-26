@@ -10,6 +10,46 @@ _NEGATE_SPEECH_RE = re.compile(
     r"(?:\bdon'?t\s+speak\b|\bdo\s+not\s+speak\b|\bbolna\s+mat\b|\bmat\s+bol(?:o|na)?\b|\bsilently\b|\bchup\s+chap\b)",
     re.IGNORECASE,
 )
+_TYPED_VOICE_ON_RE = re.compile(
+    r"(?:\btum\s+bol(?:o|ti\s+raho)?\s+(?:main|me|mein)\s+(?:type|taip|likh)\b|"
+    r"तुम\s+बोलो\s+मैं\s+(?:टाइप|लिख)|"
+    r"\b(?:keep\s+)?(?:speaking|talking)\s+while\s+i\s+type\b|"
+    r"\byou\s+(?:speak|talk)\s*,?\s*i(?:'?ll|\s+will)?\s+type\b|"
+    r"\bspeak\s+(?:all\s+)?your\s+replies\b|"
+    r"\balways\s+speak(?:\s+back)?\b|"
+    r"\bbol\s*(?:ke|kar)\s+hi\s+(?:jawab|bata(?:o|na)|sunao)\b|"
+    r"\bvoice\s+mode\s+on\b)",
+    re.IGNORECASE,
+)
+_TYPED_VOICE_OFF_RE = re.compile(
+    r"(?:\b(?:ab\s+)?sirf\s+(?:text|likh)\s*(?:karo|kar|ke\s+(?:batao|batana|jawab))?\b|"
+    r"(?:अब\s+)?सिर्फ\s*(?:टेक्स्ट|लिख)|"
+    r"\blikh\s*(?:ke|kar)\s+hi\s+(?:bata(?:o|na)|jawab)\b|"
+    r"\bstop\s+speaking(?:\s+replies)?\b|"
+    r"\bsilent\s+mode\b|"
+    r"\btext[\s-]+only(?:\s+mode)?\b|"
+    r"\bvoice\s+mode\s+off\b|"
+    r"\bab\s+mat\s+bol(?:o|na)?\b|"
+    r"\bdon'?t\s+speak\s+anymore\b)",
+    re.IGNORECASE,
+)
+
+
+def is_speech_negated(text: str) -> bool:
+    """Return True if the message explicitly asks Aria NOT to speak."""
+    return bool(_NEGATE_SPEECH_RE.search(str(text or "")))
+
+
+def detect_typed_voice_mode(text: str) -> bool | None:
+    """Detect conversational 'you speak, I'll type' mode toggles (True/False/None)."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if _TYPED_VOICE_OFF_RE.search(raw):
+        return False
+    if _TYPED_VOICE_ON_RE.search(raw):
+        return True
+    return None
 _PURE_CAM_RE = re.compile(
     r"^(?:hey\s+|aria[, ]+|please\s+|ok(?:ay)?[, ]+)*(?:go\s+back|come\s+closer?|wapas\s+ja(?:o|iye)?|paas\s+aa(?:o|iye)?|pass\s+aa(?:o|iye)?)[.!?\s]*$",
     re.IGNORECASE,

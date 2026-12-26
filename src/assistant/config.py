@@ -119,6 +119,8 @@ class Config:
     ui_theme: str = "midnight"
     ui_layout: str = "split"
     ui_presence: str = "orb"
+    ui_stage_mode: str = "portrait"
+    ui_language: str = "en"
     persona_name: str = "Aria"
     persona_user_name: str = "Leo"
     persona_gender: str = "female"
@@ -284,6 +286,10 @@ class Config:
         for key, attr in (("theme", "ui_theme"), ("layout", "ui_layout"), ("presence", "ui_presence")):
             if isinstance(ui.get(key), str) and ui[key].strip():
                 object.__setattr__(self, attr, ui[key].strip().lower())
+        if isinstance(ui.get("stage_mode"), str) and ui["stage_mode"].strip().lower() in {"portrait", "world"}:
+            object.__setattr__(self, "ui_stage_mode", ui["stage_mode"].strip().lower())
+        if isinstance(ui.get("language"), str) and ui["language"].strip().lower() in {"auto", "en", "hinglish"}:
+            object.__setattr__(self, "ui_language", ui["language"].strip().lower())
 
     def __post_init__(self) -> None:
         self._apply_json_settings()

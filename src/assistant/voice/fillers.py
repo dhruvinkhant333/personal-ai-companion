@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from assistant.memory.store import MemoryStore
 
 FILLER_SAMPLE_RATE, FILLER_CHANNELS, FILLER_SAMPLE_WIDTH = 24000, 1, 2
+_BANNED_FILLER_TEXTS = frozenset({"got it, leo!", "got it, keeping it simple"})
 _STRESS_CUES = frozenset({
     "tired", "sad", "stuck", "frustrated", "exhausted", "thak", "bura", "stress",
     "stressed", "upset", "anxious", "overwhelmed", "depressed", "lonely", "angry",
@@ -38,7 +39,8 @@ def default_cache_dir(data_dir: Path | None = None) -> Path:
 
 
 def filler_cache_key(voice_id: str, text: str) -> str:
-    return hashlib.sha256(f"{str(voice_id or '').strip()}\n{str(text or '').strip()}".encode("utf-8")).hexdigest()[:16]
+    clean = " ".join(str(text or "").split()).strip()
+    return hashlib.sha256(f"{str(voice_id or '').strip()}\n{clean}".encode("utf-8")).hexdigest()[:16]
 
 
 def filler_cache_path(voice_id: str, text: str, cache_dir: Path | None = None) -> Path:
@@ -195,6 +197,7 @@ def pick_adaptive_filler(
     think: bool = False,
     kb_triggered: bool = False,
     tier_override: str | None = None,
+    max_words: int | None = None,
 ) -> dict[str, Any] | None:
     """Select an eligible cached filler by tier ('short'|'long'|'bridge'), tone, and no-repeat."""
     if str(provider or "").strip().lower() == "none":
@@ -210,8 +213,11 @@ def pick_adaptive_filler(
     def _filter(tier_match: set[str]) -> list[dict[str, Any]]:
         out = [
             r for r in rows
-            if str(r.get("length_tier") or "short") in tier_match
+            if str(r.get("lang") or "").strip().lower() == lang
+            and " ".join(str(r.get("text") or "").split()).strip().lower() not in _BANNED_FILLER_TEXTS
+            and str(r.get("length_tier") or "short") in tier_match
             and int(r["id"]) not in blocked
+            and (max_words is None or len(str(r.get("text") or "").split()) <= max_words)
             and not (stressed and str(r.get("mood") or "") == "playful")
             and (not voice_id or has_cached_filler(voice_id, str(r["text"]), cache_dir))
         ]
@@ -266,6 +272,7 @@ def pick_tuned_filler(
     cache_dir: Path | None = None,
     provider: str = "edge",
     tier_override: str | None = None,
+    max_words: int | None = None,
 ) -> dict[str, Any] | None:
     """Pick cached PCM filler whose real byte duration best matches learned target lead window."""
     if str(provider or "").strip().lower() == "none":
@@ -283,6 +290,12 @@ def pick_tuned_filler(
     for r in rows:
         if int(r["id"]) in blocked:
             continue
+        if str(r.get("lang") or "").strip().lower() != lang:
+            continue
+        if " ".join(str(r.get("text") or "").split()).strip().lower() in _BANNED_FILLER_TEXTS:
+            continue
+        if max_words is not None and len(str(r.get("text") or "").split()) > max_words:
+            continue
         tier = str(r.get("length_tier") or "short")
         if tier_override is not None and tier != tier_override:
             continue
@@ -294,9 +307,10 @@ def pick_tuned_filler(
         if voice_id and (p is None or not p.is_file() or p.stat().st_size <= 0):
             continue
         dur_ms = get_cached_duration_ms(p) if p is not None else int(target_ms)
-        # Small preference bonus for calm/thinking mood when stressed.
+        # Small preference bonus for calm/thinking mood when stressed, and long tier on high target.
         mood_pen = -120.0 if (stressed and r.get("mood") in {"calm", "thinking"}) else 0.0
-        score = abs(dur_ms - target_ms) + mood_pen
+        tier_pen = -180.0 if (tier_override is None and target_ms >= 2900.0 and tier == "long") else 0.0
+        score = abs(dur_ms - target_ms) + mood_pen + tier_pen
         item = dict(r)
         item["duration_ms"] = dur_ms
         item["target_ms"] = round(target_ms, 1)

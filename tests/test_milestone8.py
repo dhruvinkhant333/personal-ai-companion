@@ -355,7 +355,7 @@ class TestMilestone8(unittest.TestCase):
         from assistant.voice.audio import register_playback_proc, unregister_playback_proc
         from assistant.voice.providers import edge_provider
 
-        self.assertLessEqual(edge_provider._TIMEOUT_S, 6.0)
+        self.assertLessEqual(edge_provider._TIMEOUT_S, 15.0)
         srv = create_server(cfg=self.cfg, host="127.0.0.1", port=0)
         srv.bridge.scheduler.stop()
         t = threading.Thread(target=srv.serve_forever, daemon=True)

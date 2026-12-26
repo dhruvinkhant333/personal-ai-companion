@@ -26,7 +26,28 @@ from assistant.voice.tts import (
 _SAMPLE_RATE = 24000
 _SAMPLE_WIDTH = 2
 _CHANNELS = 1
-_TIMEOUT_S = 6.0
+_TIMEOUT_S = 15.0
+
+PROSODY_MAP: dict[str, tuple[str, str]] = {
+    "happy": ("+8%", "+3Hz"),
+    "surprised": ("+8%", "+3Hz"),
+    "teasing_smirk": ("+6%", "+2Hz"),
+    "curious_tilt": ("+4%", "+1Hz"),
+    "warm_care": ("-2%", "-2Hz"),
+    "sleepy": ("-2%", "-2Hz"),
+    "focused": ("+4%", "+0Hz"),
+    "neutral": ("+4%", "+0Hz"),
+    "soft_smile": ("+4%", "+0Hz"),
+    "thinking": ("+2%", "+0Hz"),
+}
+
+
+def prosody_for_expression(expression: str | None = None, fallback_rate: str = "+4%") -> tuple[str, str]:
+    """Return (rate, pitch) prosody tuple mapped from an expression or vibe key."""
+    key = str(expression or "").strip().lower()
+    if key in PROSODY_MAP:
+        return PROSODY_MAP[key]
+    return (str(fallback_rate or "+4%").strip() or "+4%", "+0Hz")
 
 _HINGLISH_TTS_HINTS: dict[str, str] = {
     "kya": "kyaa",
@@ -81,10 +102,21 @@ def _get_or_create_connector(loop: asyncio.AbstractEventLoop) -> Any:
     return _EDGE_CONNECTOR
 
 
-def _build_communicate(edge_tts_mod: Any, text: str, voice: str, rate: str, connector: Any, want_boundary: bool = False) -> Any:
+def _build_communicate(
+    edge_tts_mod: Any,
+    text: str,
+    voice: str,
+    rate: str,
+    connector: Any,
+    want_boundary: bool = False,
+    pitch: str = "+0Hz",
+) -> Any:
     kwargs: dict[str, Any] = {"voice": voice, "rate": rate}
+    clean_pitch = str(pitch or "").strip()
     try:
         params = inspect.signature(edge_tts_mod.Communicate.__init__).parameters
+        if "pitch" in params and clean_pitch not in {"", "+0Hz", "-0Hz", "0Hz"}:
+            kwargs["pitch"] = clean_pitch
         if connector is not None and "connector" in params:
             kwargs["connector"] = connector
         if want_boundary and "boundary" in params:
@@ -121,7 +153,7 @@ def split_edge_chunks(text: str, single_limit: int = 350, chunk_limit: int = 300
 
 
 def _fetch_mp3_with_timings(
-    text: str, voice: str, rate: str, timeout_s: float = 10.0
+    text: str, voice: str, rate: str, timeout_s: float = _TIMEOUT_S, pitch: str = "+0Hz"
 ) -> tuple[bytes, list[dict[str, Any]]]:
     try:
         import edge_tts
@@ -129,7 +161,7 @@ def _fetch_mp3_with_timings(
         raise TTSError("edge-tts is not installed.") from exc
 
     async def _collect(connector: Any) -> tuple[bytes, list[dict[str, Any]]]:
-        comm = _build_communicate(edge_tts, text, voice, rate, connector, want_boundary=True)
+        comm = _build_communicate(edge_tts, text, voice, rate, connector, want_boundary=True, pitch=pitch)
         buf = bytearray()
         timings: list[dict[str, Any]] = []
         async for chunk in comm.stream():
@@ -152,7 +184,7 @@ def _fetch_mp3_with_timings(
                 return data, timings
             last_exc = TTSError("edge-tts returned empty audio.")
         except Exception as exc:
-            last_exc = TTSError(f"edge-tts failed: {exc}")
+            last_exc = TTSError(f"edge-tts failed: {type(exc).__name__}: {exc}")
         if attempt == 0:
             print(f"[TTS] edge-tts retry with fresh connector... ({last_exc})", flush=True)
             close_edge_loop()
@@ -167,6 +199,8 @@ def stream_edge_chunks_to_pwcat(
     on_audio_start: Callable[[dict[str, Any]], None] | None = None,
     on_mouth: Callable[[float], None] | None = None,
     pre_wait: Callable[[], None] | None = None,
+    rate: str | None = None,
+    pitch: str = "+0Hz",
 ) -> tuple[float, list[dict[str, Any]]]:
     """Fetch full reply (1 call <=350 chars; prefetched chunks >350) into ONE continuous pw-cat.
 
@@ -190,6 +224,8 @@ def stream_edge_chunks_to_pwcat(
     first_cues: list[dict[str, int]] = []
     pw_proc: subprocess.Popen[bytes] | None = None
     smooth_rms = 0.0
+    use_rate = str(rate or cfg.voice_rate).strip() or cfg.voice_rate
+    use_pitch = str(pitch or "+0Hz").strip() or "+0Hz"
 
     def _emit_mouth(level: float) -> None:
         if on_mouth is not None:
@@ -198,7 +234,7 @@ def stream_edge_chunks_to_pwcat(
 
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            futs = [pool.submit(_fetch_mp3_with_timings, ch, cfg.voice_model, cfg.voice_rate) for ch in chunks]
+            futs = [pool.submit(_fetch_mp3_with_timings, ch, cfg.voice_model, use_rate, _TIMEOUT_S, use_pitch) for ch in chunks]
             # Wait for chunk 0 and decode BEFORE spawning pw-cat so audio_start & duration_ms are exact.
             for idx, fut in enumerate(futs):
                 if stop_check is not None and stop_check():
@@ -266,7 +302,7 @@ def stream_edge_chunks_to_pwcat(
     except Exception as exc:
         if stop_check is not None and stop_check():
             return first_audio_ms, all_timings
-        raise TTSError(f"edge-tts batch stream failed: {exc}") from exc
+        raise TTSError(f"edge-tts batch stream failed: {type(exc).__name__}: {exc}") from exc
     finally:
         _emit_mouth(0.0)
         if pw_proc is not None:
@@ -326,14 +362,14 @@ def apply_hinglish_hints(text: str) -> str:
     return _HINT_RE.sub(_repl, text)
 
 
-def _fetch_mp3(text: str, voice: str, rate: str, timeout_s: float = _TIMEOUT_S) -> bytes:
+def _fetch_mp3(text: str, voice: str, rate: str, timeout_s: float = _TIMEOUT_S, pitch: str = "+0Hz") -> bytes:
     try:
         import edge_tts
     except ImportError as exc:
         raise TTSError("edge-tts is not installed.") from exc
 
     async def _collect(connector: Any) -> bytes:
-        comm = _build_communicate(edge_tts, text, voice, rate, connector)
+        comm = _build_communicate(edge_tts, text, voice, rate, connector, pitch=pitch)
         buf = bytearray()
         async for chunk in comm.stream():
             if chunk.get("type") == "audio" and chunk.get("data"):
@@ -348,7 +384,7 @@ def _fetch_mp3(text: str, voice: str, rate: str, timeout_s: float = _TIMEOUT_S) 
                 return data
             last_exc = TTSError("edge-tts returned empty audio.")
         except Exception as exc:
-            last_exc = TTSError(f"edge-tts failed: {exc}")
+            last_exc = TTSError(f"edge-tts failed: {type(exc).__name__}: {exc}")
         if attempt == 0:
             print(f"[TTS] edge-tts retry with fresh connector... ({last_exc})", flush=True)
             close_edge_loop()
@@ -381,6 +417,8 @@ def stream_edge_to_pwcat(
     cfg: Config,
     stop_check: Callable[[], bool] | None = None,
     on_first_audio: Callable[[], None] | None = None,
+    rate: str | None = None,
+    pitch: str = "+0Hz",
 ) -> float:
     """Stream edge-tts MP3 chunks directly through ffmpeg into pw-cat.
 
@@ -426,7 +464,7 @@ def stream_edge_to_pwcat(
         async def _pump(connector: Any) -> None:
             nonlocal first_audio_ms
             assert ff_proc is not None and ff_proc.stdin is not None
-            comm = _build_communicate(edge_tts, clean, cfg.voice_model, cfg.voice_rate, connector)
+            comm = _build_communicate(edge_tts, clean, cfg.voice_model, str(rate or cfg.voice_rate).strip() or cfg.voice_rate, connector, pitch=str(pitch or "+0Hz").strip() or "+0Hz")
             async for chunk in comm.stream():
                 if stop_check is not None and stop_check():
                     break
@@ -460,7 +498,7 @@ def stream_edge_to_pwcat(
     except Exception as exc:
         if stop_check is not None and stop_check():
             return first_audio_ms
-        raise TTSError(f"edge-tts stream failed: {exc}") from exc
+        raise TTSError(f"edge-tts stream failed: {type(exc).__name__}: {exc}") from exc
     finally:
         for p in (pw_proc, ff_proc):
             if p is not None:
@@ -482,11 +520,12 @@ class EdgeTTSProvider:
 
     name = "edge"
 
-    def synthesize_pcm(self, text: str, cfg: Config) -> tuple[bytes, int, int, int]:
+    def synthesize_pcm(self, text: str, cfg: Config, rate: str | None = None, pitch: str = "+0Hz") -> tuple[bytes, int, int, int]:
         clean = apply_hinglish_hints(strip_markdown(text))
         if not clean:
             raise TTSError("Nothing to speak.")
-        mp3 = _fetch_mp3(clean, voice=cfg.voice_model, rate=cfg.voice_rate)
+        use_rate = str(rate or cfg.voice_rate).strip() or cfg.voice_rate
+        mp3 = _fetch_mp3(clean, voice=cfg.voice_model, rate=use_rate, pitch=pitch)
         pcm = _decode_mp3_to_pcm(mp3)
         if cfg.voice_max_pause_ms > 0:
             pcm = compress_pauses(pcm, _SAMPLE_RATE, max_pause_ms=cfg.voice_max_pause_ms)

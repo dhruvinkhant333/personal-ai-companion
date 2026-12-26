@@ -29,7 +29,9 @@
   "ui": {
     "theme": "midnight",
     "layout": "split",
-    "presence": "orb"
+    "presence": "orb",
+    "stage_mode": "portrait",
+    "language": "en"
   },
   "desktop": {
     "confirm_open_app": false,

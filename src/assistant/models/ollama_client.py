@@ -70,18 +70,22 @@ class OllamaClient:
         response_format: dict[str, Any] | str | None = None,
         temperature: float | None = None,
         num_predict: int | None = None,
+        repeat_penalty: float | None = None,
     ) -> dict[str, Any]:
         max_toks = int(num_predict) if num_predict is not None else (1024 if think else min(self.num_predict, 512))
         if temperature is not None:
             temp = float(temperature)
         else:
             temp = 0.6 if think else (0.35 if self.temperature is None else self.temperature)
+        opts: dict[str, Any] = {"num_ctx": self.num_ctx, "num_predict": max_toks, "temperature": temp}
+        if repeat_penalty is not None and float(repeat_penalty) > 0:
+            opts["repeat_penalty"] = float(repeat_penalty)
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "stream": stream,
             "think": bool(think),
-            "options": {"num_ctx": self.num_ctx, "num_predict": max_toks, "temperature": temp},
+            "options": opts,
         }
         if response_format is not None:
             payload["format"] = response_format
@@ -192,11 +196,14 @@ class OllamaClient:
         on_thinking: Callable[[], None] | None = None,
         format: dict[str, Any] | str | None = None,
         response_format: dict[str, Any] | str | None = None,
+        repeat_penalty: float | None = None,
     ) -> OllamaResult:
         """Stream NDJSON chat tokens from the local Ollama endpoint."""
         m = model or self.model
         fmt = format if format is not None else response_format
-        payload = self._build_payload(messages, m, stream=True, think=think, response_format=fmt)
+        payload = self._build_payload(
+            messages, m, stream=True, think=think, response_format=fmt, repeat_penalty=repeat_penalty
+        )
         return self._execute(
             payload, m, lambda p: self._stream_chat(p, on_token, on_thinking)
         )

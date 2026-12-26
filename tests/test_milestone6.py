@@ -321,8 +321,11 @@ class TestMilestone6(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             mock_prep.assert_not_called()
             names = [ln.split(":", 1)[1].strip() for ln in raw.splitlines() if ln.startswith("event:")]
-            self.assertLess(names.index("transcript"), names.index("token"))
-            self.assertLess(names.index("token"), names.index("done"))
+            self.assertLess(names.index("transcript"), names.index("audio_start"))
+            self.assertLess(names.index("audio_start"), names.index("done"))
+            self.assertNotIn("token", names)
+            as_lines = [ln for ln in raw.splitlines() if ln.startswith("data:") and '"cues"' in ln]
+            self.assertTrue(as_lines and json.loads(as_lines[0].split(":", 1)[1].strip()).get("text"))
         finally:
             edge_server.shutdown()
             edge_server.server_close()

@@ -61,6 +61,12 @@ AriaPresence.init(roomStage);
 
 let thinkMode = "auto";
 let voiceLang = "en";
+try {
+  const st = localStorage.getItem("companion_think_mode");
+  if (st === "auto" || st === "on" || st === "off") thinkMode = st;
+  const sl = localStorage.getItem("companion_lang");
+  if (sl === "auto" || sl === "en" || sl === "hinglish") voiceLang = sl;
+} catch (_e) {}
 let isListening = false;
 let currentState = "IDLE";
 let inFlightCount = 0;
@@ -76,7 +82,7 @@ function headers() {
 function activeLang() {
   const el = document.querySelector("[data-lang].active");
   const val = (el?.dataset.lang || voiceLang || "en").toLowerCase();
-  voiceLang = val === "hinglish" ? "hinglish" : "en";
+  voiceLang = (val === "hinglish" || val === "auto") ? val : "en";
   return voiceLang;
 }
 
@@ -138,6 +144,10 @@ function setUIState(st) {
 function applyLifeSnapshot(life) {
   if (!life) return;
   AriaPresence.setLife(life);
+  if (AriaPresence.isPortrait && AriaPresence.isPortrait()) {
+    lifeSubtitle.textContent = [life.local_time, "Portrait Focus"].filter(Boolean).join(" · ");
+    return;
+  }
   const act = life.activity ? life.activity.charAt(0).toUpperCase() + life.activity.slice(1) : "";
   lifeSubtitle.textContent = [life.local_time, life.place_label, act].filter(Boolean).join(" · ");
 }
@@ -210,6 +220,158 @@ function renderFormattedText(target, rawText) {
       }
     }
   }
+}
+
+let activeBeatTimers = [];
+let activeEditClose = null;
+
+function closeActiveEditBox() {
+  if (activeEditClose) {
+    const fn = activeEditClose;
+    activeEditClose = null;
+    fn();
+  }
+}
+
+function clearBeatTimers() {
+  for (const id of activeBeatTimers) clearTimeout(id);
+  activeBeatTimers = [];
+}
+
+function scheduleSilentBeats(beats) {
+  clearBeatTimers();
+  if (!Array.isArray(beats) || !beats.length) return;
+  for (const b of beats) {
+    if (!b || !b.expression) continue;
+    const delay = Math.max(0, Number(b.time_ms) || 0);
+    if (delay === 0) {
+      AriaPresence.setExpression(b.expression, b.blend, { react: false });
+    } else {
+      const tid = setTimeout(() => {
+        AriaPresence.setExpression(b.expression, b.blend, { react: false });
+      }, delay);
+      activeBeatTimers.push(tid);
+    }
+  }
+}
+
+async function submitStyleFeedback(payload) {
+  const res = await fetch("/api/feedback", {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({ ok: false }));
+  return { ok: res.ok && Boolean(data.ok), data };
+}
+
+function attachBubbleFeedback(bubble, meta) {
+  if (!bubble?.wrap || !bubble.body || !meta?.userText || !meta?.replyText) return;
+  const old = bubble.wrap.querySelector(".bubble-feedback");
+  if (old) old.remove();
+  const bar = document.createElement("div");
+  bar.className = "bubble-feedback";
+  const upBtn = document.createElement("button");
+  upBtn.type = "button";
+  upBtn.className = "fb-btn";
+  upBtn.textContent = "👍";
+  upBtn.title = "Save as good style example";
+  upBtn.setAttribute("aria-label", "Upvote reply style");
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "fb-btn";
+  editBtn.textContent = "✏️";
+  editBtn.title = "Edit reply to teach Aria your style";
+  editBtn.setAttribute("aria-label", "Edit reply style");
+  const status = document.createElement("span");
+  status.className = "fb-status";
+  let statusTimer = null;
+  const showStatus = (msg) => {
+    clearTimeout(statusTimer);
+    status.textContent = msg;
+    bar.classList.add("has-status");
+    statusTimer = setTimeout(() => { status.textContent = ""; bar.classList.remove("has-status"); }, 1800);
+  };
+  upBtn.addEventListener("click", async () => {
+    upBtn.disabled = true;
+    const out = await submitStyleFeedback({
+      action: "upvote",
+      user_text: meta.userText,
+      assistant_reply: meta.replyText,
+      lang: meta.lang || activeLang(),
+      vibe: meta.vibe || "",
+    });
+    upBtn.disabled = false;
+    showStatus(out.ok ? "Saved" : "Failed");
+  });
+  editBtn.addEventListener("click", () => {
+    if (bar.classList.contains("editing")) {
+      closeActiveEditBox();
+      return;
+    }
+    closeActiveEditBox();
+    bar.classList.add("editing");
+    const box = document.createElement("div");
+    box.className = "feedback-edit-box";
+    const ta = document.createElement("textarea");
+    ta.value = meta.replyText;
+    const acts = document.createElement("div");
+    acts.className = "feedback-edit-actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "fb-btn";
+    cancelBtn.textContent = "Cancel";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "fb-btn";
+    saveBtn.textContent = "Save";
+    const closeBox = () => {
+      box.remove();
+      bar.classList.remove("editing");
+      if (activeEditClose === closeBox) activeEditClose = null;
+    };
+    activeEditClose = closeBox;
+    cancelBtn.addEventListener("click", closeBox);
+    saveBtn.addEventListener("click", async () => {
+      const edited = ta.value.trim();
+      if (!edited) {
+        closeBox();
+        return;
+      }
+      saveBtn.disabled = true;
+      cancelBtn.disabled = true;
+      let out = { ok: false };
+      try {
+        out = await submitStyleFeedback({
+          action: "edit",
+          user_text: meta.userText,
+          assistant_reply: meta.replyText,
+          edited_reply: edited,
+          lang: meta.lang || activeLang(),
+          vibe: meta.vibe || "",
+        });
+      } catch (_err) {
+        out = { ok: false };
+      } finally {
+        saveBtn.disabled = false;
+        cancelBtn.disabled = false;
+      }
+      if (out.ok) {
+        meta.replyText = edited;
+        renderFormattedText(bubble.body, edited);
+        closeBox();
+        showStatus("Saved");
+      } else {
+        showStatus("Save failed");
+      }
+    });
+    acts.append(cancelBtn, saveBtn);
+    box.append(ta, acts);
+    bubble.wrap.appendChild(box);
+    ta.focus();
+  });
+  bar.append(upBtn, editBtn, status);
+  bubble.wrap.appendChild(bar);
 }
 
 function addBubble(role, text = "") {
@@ -323,7 +485,14 @@ async function loadHistory() {
     const msgs = (await res.json()).messages || [];
     if (!msgs.length) return;
     feed.textContent = "";
-    for (const m of msgs) addBubble(m.role === "user" ? "user" : "assistant", m.content || "");
+    let lastUserText = "";
+    for (const m of msgs) {
+      const role = m.role === "user" ? "user" : "assistant";
+      const content = m.content || "";
+      const b = addBubble(role, content);
+      if (role === "user") lastUserText = content;
+      else if (lastUserText && content) attachBubbleFeedback(b, { userText: lastUserText, replyText: content, lang: activeLang(), vibe: "" });
+    }
   } catch (_e) {}
 }
 
@@ -552,14 +721,16 @@ async function pollStatus() {
     if (!res.ok) return;
     const s = await res.json();
     if (s.persona?.name) { brandName.textContent = s.persona.name; document.title = s.persona.name; }
-    modelChip.textContent = s.model || "—";
-    kbChip.textContent = `KB ${s.kb_count ?? 0}`;
+    if (modelChip) modelChip.textContent = s.model || "—";
+    if (kbChip) kbChip.textContent = `KB ${s.kb_count ?? 0}`;
+    const infoKbEl = document.getElementById("info-kb");
+    if (infoKbEl) infoKbEl.textContent = `KB ${s.kb_count ?? 0}`;
     const rc = Number(s.reminder_count || 0);
     remBadge.textContent = String(rc);
     remBadge.classList.toggle("hidden", rc <= 0);
-    voiceStatus.textContent = s.voice?.ready ? "" : "no mic";
-    voiceEngine.textContent = s.voice?.provider || "piper";
-    stageInfo.textContent = s.voice?.rate || `${Number(s.voice?.length_scale || 1.0).toFixed(1)}x`;
+    if (voiceStatus) voiceStatus.textContent = s.voice?.ready ? "" : "no mic";
+    if (voiceEngine) voiceEngine.textContent = s.voice?.provider || "piper";
+    if (stageInfo) stageInfo.textContent = s.voice?.rate || `${Number(s.voice?.length_scale || 1.0).toFixed(1)}x`;
     if (s.life) applyLifeSnapshot(s.life);
     if (s.entities) applyEntitiesHud(s.entities, s.active_speaker);
     if (!appliedServerUi && s.ui) {
@@ -567,6 +738,18 @@ async function pollStatus() {
       let saved = null;
       try { saved = localStorage.getItem("companion_theme"); } catch (_e) {}
       if (!saved && s.ui.theme) applyTheme(s.ui.theme);
+      if (s.ui.stage_mode) {
+        settingsCtrl.syncStageMode(s.ui.stage_mode);
+        if (s.life) applyLifeSnapshot(s.life);
+      }
+      if (s.ui.language) {
+        let savedLang = null;
+        try { savedLang = localStorage.getItem("companion_lang"); } catch (_e) {}
+        if (!savedLang && (s.ui.language === "auto" || s.ui.language === "en" || s.ui.language === "hinglish")) {
+          voiceLang = s.ui.language;
+          document.querySelectorAll("[data-lang]").forEach((x) => x.classList.toggle("active", x.dataset.lang === voiceLang));
+        }
+      }
     }
     setUIState(s.state);
     const pending = s.pending_confirmation || s.pending || null;
@@ -577,6 +760,8 @@ async function pollStatus() {
 
 async function sendChat(message) {
   if (!message || inFlightCount > 0) return;
+  closeActiveEditBox();
+  clearBeatTimers();
   inFlightCount += 1;
   sendBtn.disabled = true;
   schedulePoll();
@@ -584,6 +769,11 @@ async function sendChat(message) {
   const assistant = addBubble("assistant", "");
   let fullText = "";
   let isReplay = false;
+  let voicePending = false;
+  let audioStarted = false;
+  let revealed = false;
+  let turnLang = activeLang();
+  let turnVibe = "";
   const lang = activeLang();
   try {
     const res = await fetch("/api/chat", {
@@ -599,17 +789,41 @@ async function sendChat(message) {
     await consumeSSE(res, (ev, data) => {
       if (ev === "state") setUIState(data.state);
       else if (ev === "camera") AriaPresence.setViewMode(data.mode, { locked: Boolean(data.locked ?? (data.mode === "closeup")) });
-      else if (ev === "expression") {
+      else if (ev === "voice_pending") {
+        voicePending = true;
+        if (data.lang) turnLang = data.lang;
+        if (data.vibe) turnVibe = data.vibe;
+        if (!fullText) assistant.body.textContent = "Thinking...";
+      } else if (ev === "expression") {
         AriaPresence.setExpression(data.name, data.blend);
         if (String(data.name || "").toLowerCase() !== "thinking") AriaPresence.triggerReaction(3200);
-      }
-      else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
+      } else if (ev === "expression_beats") {
+        if (!voicePending) scheduleSilentBeats(data.beats || []);
+      } else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
       else if (ev === "audio_start") {
+        clearBeatTimers();
+        const finalTxt = (typeof data.text === "string" && data.text) ? data.text : fullText;
+        if (finalTxt) fullText = finalTxt;
+        voicePending = false;
+        audioStarted = true;
         setUIState("SPEAKING");
-        if (!isReplay && settingsCtrl.isVoiceSyncEnabled() && fullText) revealSyncedText(assistant.body, fullText, data);
+        if (!isReplay && !revealed && finalTxt) {
+          revealed = true;
+          if (settingsCtrl.isVoiceSyncEnabled()) revealSyncedText(assistant.body, finalTxt, data);
+          else {
+            renderFormattedText(assistant.body, finalTxt);
+            feed.scrollTop = feed.scrollHeight;
+          }
+        }
       } else if (ev === "audio_end" || ev === "audio_error") {
         AriaPresence.setAudioLevel(0);
         if (activeRevealCancel) activeRevealCancel();
+        if (voicePending && fullText && !revealed) {
+          voicePending = false;
+          revealed = true;
+          renderFormattedText(assistant.body, fullText);
+          feed.scrollTop = feed.scrollHeight;
+        }
         if (isReplay && ev === "audio_end") assistant.wrap.remove();
         else if (isReplay && ev === "audio_error") {
           assistant.wrap.className = "bubble error";
@@ -631,8 +845,14 @@ async function sendChat(message) {
           return;
         }
         fullText += data.text || "";
-        renderFormattedText(assistant.body, fullText);
-        feed.scrollTop = feed.scrollHeight;
+        if (voicePending && !audioStarted) {
+          if (assistant.body.textContent !== "Thinking...") assistant.body.textContent = "Thinking...";
+          return;
+        }
+        if (!revealed) {
+          renderFormattedText(assistant.body, fullText);
+          feed.scrollTop = feed.scrollHeight;
+        }
       } else if (ev === "tool") {
         assistant.body.textContent = data.status === "running"
           ? `Running ${data.name || data.tool}...`
@@ -644,8 +864,23 @@ async function sendChat(message) {
         assistant.wrap.className = "bubble error";
         assistant.body.textContent = data.message || "Error.";
       } else if (ev === "done") {
+        if (data.lang) turnLang = data.lang;
+        if (data.vibe) turnVibe = data.vibe;
         if (isReplay && assistant.wrap.isConnected) assistant.wrap.remove();
-        else if (!fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
+        else {
+          const finalReply = fullText || data.reply || "";
+          if (voicePending && finalReply && !revealed) {
+            voicePending = false;
+            revealed = true;
+            renderFormattedText(assistant.body, finalReply);
+            feed.scrollTop = feed.scrollHeight;
+          } else if (!fullText && assistant.body.textContent === "Thinking...") {
+            renderFormattedText(assistant.body, data.reply || "(empty reply)");
+          }
+          if (finalReply && !assistant.wrap.classList.contains("error")) {
+            attachBubbleFeedback(assistant, { userText: data.user_text || message, replyText: finalReply, lang: turnLang, vibe: turnVibe });
+          }
+        }
         if (activeConfirmId) showConfirm(null);
       }
     });
@@ -669,6 +904,7 @@ function revealSyncedText(target, fullText, meta, onDone) {
   const text = String(fullText || "");
   if (!text) { target.textContent = ""; if (onDone) onDone(); return; }
   const cues = Array.isArray(meta?.cues) && meta.cues.length ? meta.cues : null;
+  const beats = Array.isArray(meta?.expression_beats) && meta.expression_beats.length ? meta.expression_beats : null;
   const durMs = Number(meta?.duration_ms) || 0;
   const cps = Math.max(8, Number(meta?.chars_per_sec) || 15);
   const LEAD_MS = 40;
@@ -676,6 +912,7 @@ function revealSyncedText(target, fullText, meta, onDone) {
   let cancelled = false;
   let rafId = 0;
   let cueIdx = 0;
+  let beatIdx = 0;
   let lastCharEnd = 0;
   const finishNow = () => {
     if (cancelled) return;
@@ -691,6 +928,13 @@ function revealSyncedText(target, fullText, meta, onDone) {
   const step = () => {
     if (cancelled) return;
     const elapsed = performance.now() - t0 + LEAD_MS;
+    if (beats) {
+      while (beatIdx < beats.length && Number(beats[beatIdx]?.time_ms || 0) <= elapsed) {
+        const b = beats[beatIdx];
+        if (b?.expression) AriaPresence.setExpression(b.expression, b.blend, { react: false });
+        beatIdx += 1;
+      }
+    }
     let targetCharEnd = lastCharEnd;
     if (cues) {
       while (cueIdx < cues.length && Number(cues[cueIdx].start_ms) <= elapsed) {
@@ -727,17 +971,22 @@ function revealSyncedText(target, fullText, meta, onDone) {
 }
 
 async function stopVoiceStream() {
+  closeActiveEditBox();
+  clearBeatTimers();
   inFlightCount += 1;
   schedulePoll();
   let assistant = null;
   let fullText = "";
+  let lastTranscript = "";
   const syncText = settingsCtrl.isVoiceSyncEnabled();
+  let voicePending = syncText;
   let audioStarted = !syncText;
   let revealed = false;
   let syncTimer = null;
   const flushInstant = () => {
     clearTimeout(syncTimer);
     if (activeRevealCancel) activeRevealCancel();
+    voicePending = false;
     if (!audioStarted) audioStarted = true;
     revealed = true;
     if (assistant && fullText) { renderFormattedText(assistant.body, fullText); feed.scrollTop = feed.scrollHeight; }
@@ -745,10 +994,16 @@ async function stopVoiceStream() {
   const startSynced = (meta) => {
     clearTimeout(syncTimer);
     if (revealed) return;
+    const finalTxt = (typeof meta?.text === "string" && meta.text) ? meta.text : fullText;
+    if (finalTxt) fullText = finalTxt;
+    voicePending = false;
     audioStarted = true;
     revealed = true;
     setUIState("SPEAKING");
-    if (assistant && fullText) revealSyncedText(assistant.body, fullText, meta);
+    if (assistant && finalTxt) {
+      if (syncText) revealSyncedText(assistant.body, finalTxt, meta);
+      else { renderFormattedText(assistant.body, finalTxt); feed.scrollTop = feed.scrollHeight; }
+    }
   };
   try {
     const lang = activeLang();
@@ -767,7 +1022,8 @@ async function stopVoiceStream() {
       }
       else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
       else if (ev === "transcript") {
-        addBubble("user", data.text || "");
+        lastTranscript = data.text || "";
+        addBubble("user", lastTranscript);
         assistant = addBubble("assistant", "Thinking...");
       } else if (ev === "kb" && assistant) attachKbChips(assistant.wrap, data.hits || []);
       else if (ev === "memory_hint" && data.content) renderMemoryHint(data.category || "personal", data.content);
@@ -786,10 +1042,10 @@ async function stopVoiceStream() {
       } else if (ev === "token") {
         if (!assistant) assistant = addBubble("assistant", "");
         fullText += data.text || "";
-        if (audioStarted && !revealed) {
+        if (!voicePending && audioStarted && !revealed) {
           renderFormattedText(assistant.body, fullText);
           feed.scrollTop = feed.scrollHeight;
-        } else if (!audioStarted && !syncTimer) {
+        } else if (voicePending && !audioStarted && !syncTimer) {
           syncTimer = setTimeout(flushInstant, 10000);
         }
       } else if (ev === "error") {
@@ -801,6 +1057,15 @@ async function stopVoiceStream() {
         AriaPresence.setAudioLevel(0);
         if (!revealed && fullText) flushInstant();
         if (assistant && !fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
+        const finalVReply = fullText || data.reply || "";
+        if (assistant && finalVReply && (data.transcript || lastTranscript) && !assistant.wrap.classList.contains("error")) {
+          attachBubbleFeedback(assistant, {
+            userText: data.transcript || lastTranscript,
+            replyText: finalVReply,
+            lang: data.lang || activeLang(),
+            vibe: data.vibe || "",
+          });
+        }
         if (openDrawerTab === "memory") loadMemories();
       }
     });
@@ -823,12 +1088,16 @@ restoreUiBtn.addEventListener("click", () => setCleanView(false));
 drawerClose.addEventListener("click", closeDrawer);
 document.querySelectorAll("[data-drawer-tab]").forEach((b) => b.addEventListener("click", () => switchDrawerTab(b.dataset.drawerTab, true)));
 settingsCtrl.bind();
+document.querySelectorAll("[data-think]").forEach((x) => x.classList.toggle("active", x.dataset.think === thinkMode));
 document.querySelectorAll("[data-think]").forEach((b) => b.addEventListener("click", () => {
   thinkMode = b.dataset.think;
+  try { localStorage.setItem("companion_think_mode", thinkMode); } catch (_e) {}
   document.querySelectorAll("[data-think]").forEach((x) => x.classList.toggle("active", x === b));
 }));
+document.querySelectorAll("[data-lang]").forEach((x) => x.classList.toggle("active", x.dataset.lang === voiceLang));
 document.querySelectorAll("[data-lang]").forEach((b) => b.addEventListener("click", () => {
   voiceLang = b.dataset.lang;
+  try { localStorage.setItem("companion_lang", voiceLang); } catch (_e) {}
   document.querySelectorAll("[data-lang]").forEach((x) => x.classList.toggle("active", x === b));
 }));
 
@@ -883,6 +1152,8 @@ reindexBtn.addEventListener("click", async () => {
 });
 roomStage.addEventListener("dblclick", () => AriaPresence.toggleViewMode());
 pttBtn.addEventListener("click", async () => {
+  closeActiveEditBox();
+  clearBeatTimers();
   if (activeRevealCancel) activeRevealCancel();
   if (!isListening) {
     try {
@@ -913,6 +1184,8 @@ pttBtn.addEventListener("click", async () => {
 
 form.addEventListener("submit", (e) => {
   e.preventDefault();
+  closeActiveEditBox();
+  clearBeatTimers();
   if (activeRevealCancel) activeRevealCancel();
   const msg = input.value.trim();
   if (!msg) return;

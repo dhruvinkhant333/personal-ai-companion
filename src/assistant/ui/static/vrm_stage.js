@@ -15,6 +15,8 @@ const EXPR_KEYS = ["neutral", "happy", "angry", "sad", "relaxed", "surprised", "
 const VRM0_MAP = { happy: "joy", sad: "sorrow", relaxed: "fun", angry: "angry", surprised: "surprised", neutral: "neutral" };
 const ROOM_CAM = { camZMul: 4.55, focusRatio: 0.64 };
 const CLOSEUP_CAM = { camZMul: 0.90, focusRatio: 0.80 };
+const PORTRAIT_CAM = { camZMul: 1.52, focusRatio: 0.76, xOffset: 0.33 };
+const PORTRAIT_CLOSE_CAM = { camZMul: 1.08, focusRatio: 0.81, xOffset: 0.33 };
 const ANCHOR_ALIAS = { study_desk: "desk", lounge_spot: "bed", lounge: "bed", couch: "bed", sofa: "bed" };
 const ACTIVITY_GAZE = {
   desk: { yaw: 0.42, pitch: -0.22 },
@@ -83,7 +85,8 @@ export class VRMStage {
     this._entityId = opts.entityId || "aria";
     this._vrmUrl = opts.vrmUrl || "/api/entities/aria/avatar";
     this._exprUrl = opts.exprUrl || "/api/entities/aria/expressions";
-    this._renderer = this._scene = this._camera = this._vrm = this._raf = this._lookObj = this._faceFill = null;
+    this._renderer = this._scene = this._camera = this._vrm = this._raf = this._lookObj = this._faceFill = this._rimLight = null;
+    this._stageMode = "portrait"; this._lastLife = null;
     this._expressions = {};
     this._motion = new VRMMotionController();
     this._curBlend = { neutral: 1.0 }; this._targetBlend = { happy: 0.55, relaxed: 0.35 };
@@ -141,7 +144,9 @@ export class VRMStage {
     key.position.set(1.0, 1.8, 3.0);
     this._faceFill = new THREE.PointLight(0xffe8d2, 0.25, 4.0);
     this._faceFill.position.set(0, 1.45, 1.6);
-    this._scene.add(new THREE.AmbientLight(0xffffff, 0.94), key, this._faceFill);
+    this._rimLight = new THREE.DirectionalLight(0xb8c9ff, 0.44);
+    this._rimLight.position.set(-1.6, 1.9, -2.4);
+    this._scene.add(new THREE.AmbientLight(0xffffff, 0.94), key, this._faceFill, this._rimLight);
 
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
@@ -172,6 +177,14 @@ export class VRMStage {
 
     this._vrm = vrm;
     this._scene.add(vrm.scene);
+    if (this._motion.setPortraitMode) this._motion.setPortraitMode(this.isPortrait());
+    if (this.isPortrait()) {
+      this._camera.fov = 22;
+      this._camera.updateProjectionMatrix();
+      this._camY = this._modelMinY + this._modelH * PORTRAIT_CAM.focusRatio;
+      this._camZ = this._modelH * PORTRAIT_CAM.camZMul;
+      this._ax = PORTRAIT_CAM.xOffset;
+    }
     this._motion.triggerGreeting(1.6);
     if (this._motion.loadVrmaClips) this._motion.loadVrmaClips(this._entityId, vrm).catch(() => {});
     if (vrm.lookAt) {
@@ -199,7 +212,27 @@ export class VRMStage {
     this._camera.updateProjectionMatrix();
   }
 
-  isModeB() { return this._renderMode === "3d_starter" || this._renderMode === "3d_glb"; }
+  isPortrait() { return this._stageMode === "portrait"; }
+  isModeB() { return !this.isPortrait() && (this._renderMode === "3d_starter" || this._renderMode === "3d_glb"); }
+  setStageMode(mode) {
+    const next = String(mode || "portrait").toLowerCase() === "world" ? "world" : "portrait";
+    if (this._stageMode === next) return;
+    this._stageMode = next;
+    if (this._motion.setPortraitMode) this._motion.setPortraitMode(next === "portrait");
+    if (next === "portrait") {
+      this._clearWorld();
+      if (this._scene) { this._scene.fog = null; this._fogSlot = ""; }
+      this.setEditMode(false); this._syncPointerEvents();
+      if (this._renderer) this._renderer.setClearColor(0x000000, 0);
+      if (this._camera) { this._camera.fov = 22; this._camera.updateProjectionMatrix(); }
+      this._motion.setRoomMode(false);
+      this._walking = false; this._snapped3d = false; this._worldKey = "portrait";
+      if (this._vrm) this._vrm.scene.rotation.y = 0;
+    } else if (this._lastLife) {
+      this._worldKey = "";
+      this._syncWorld(this._lastLife);
+    }
+  }
   setOnProjectedPins(cb) { this._onPinsCb = typeof cb === "function" ? cb : null; }
   setPinActive(on) { this._pinMode = Boolean(on); this._syncPointerEvents(); }
   _syncPointerEvents() {
@@ -417,6 +450,21 @@ export class VRMStage {
 
   async _syncWorld(life) {
     if (!this._scene || !this._renderer || !this._camera || this._disposed) return;
+    this._lastLife = life;
+    if (this.isPortrait()) {
+      if (this._world || this._worldKey !== "portrait") {
+        this._clearWorld();
+        this._scene.fog = null; this._fogSlot = "";
+        this.setEditMode(false); this._syncPointerEvents();
+        this._renderer.setClearColor(0x000000, 0);
+        this._camera.fov = 22; this._camera.updateProjectionMatrix();
+        this._motion.setRoomMode(false);
+        this._walking = false; this._snapped3d = false;
+        this._worldKey = "portrait";
+        if (this._vrm) this._vrm.scene.rotation.y = 0;
+      }
+      return;
+    }
     const mode = String(life.render_mode || "2d").toLowerCase();
     const glbUrl = life.glb_url || "";
     const wantKey = mode === "3d_glb" && glbUrl ? `glb:${glbUrl}` : (mode === "3d_starter" ? "starter" : "2d");
@@ -552,8 +600,9 @@ export class VRMStage {
       const tick = (now) => {
         if (document.hidden || this._disposed) { this._raf = null; return; }
         this._raf = requestAnimationFrame(tick);
-        const tgtZ = this._modelH * (this._viewMode === "closeup" ? CLOSEUP_CAM.camZMul : ROOM_CAM.camZMul);
-        const moving = this._walking || Math.abs(this._tx - this._ax) > 0.004 || Math.abs(this._camZ - tgtZ) > 0.02;
+        const activeCfg = this.isPortrait() ? (this._viewMode === "closeup" ? PORTRAIT_CLOSE_CAM : PORTRAIT_CAM) : (this._viewMode === "closeup" ? CLOSEUP_CAM : ROOM_CAM);
+        const tgtZ = this._modelH * activeCfg.camZMul;
+        const moving = this._walking || (!this.isPortrait() && Math.abs(this._tx - this._ax) > 0.004) || Math.abs(this._camZ - tgtZ) > 0.02;
         const active = this.isModeB() || this._viewMode === "closeup" || this._state === "SPEAKING" || this._state === "LISTENING" || this._mouthTarget > 0.02 || this._mouthCur > 0.02 || moving || now < this._reactionUntil;
         if (now - this._lastDraw < (active ? ACTIVE_FRAME_MS : IDLE_FRAME_MS)) return;
         const dt = Math.min(0.08, Math.max(0.001, (now - this._lastTs) / 1000));
@@ -647,6 +696,26 @@ export class VRMStage {
         this._faceFill.position.set(this._pos3d.x + Math.sin(this._yaw3d) * 0.9, this._pos3d.y + headH + 0.15, this._pos3d.z + Math.cos(this._yaw3d) * 0.9);
         this._faceFill.intensity = lerp(this._faceFill.intensity, isClose ? 0.85 : 0.42, sk);
       }
+    } else if (this.isPortrait()) {
+      const camCfg = isClose ? PORTRAIT_CLOSE_CAM : PORTRAIT_CAM;
+      const ak = springK(4.8, dt);
+      this._ax = lerp(this._ax, camCfg.xOffset, ak);
+      this._camZ = lerp(this._camZ, this._modelH * camCfg.camZMul, sk);
+      this._camY = lerp(this._camY, this._modelMinY + this._modelH * camCfg.focusRatio, sk);
+      const fovRad = THREE.MathUtils.degToRad(this._camera.fov);
+      const visH = 2 * this._camZ * Math.tan(fovRad / 2);
+      const visW = visH * this._camera.aspect;
+      worldX = (this._ax - 0.5) * visW;
+      vrm.scene.position.set(worldX - this._modelCenterX, 0, 0);
+      vrm.scene.rotation.y = 0;
+      vrm.scene.scale.setScalar(this._normScale || 1.0);
+      this._camera.position.set(0, this._camY, this._camZ);
+      this._camera.lookAt(0, this._camY - (isClose ? 0.02 : 0.03), 0);
+      if (this._faceFill) {
+        this._faceFill.position.set(worldX + 0.14, this._camY + 0.10, 1.35);
+        this._faceFill.intensity = lerp(this._faceFill.intensity, isClose ? 0.96 : 0.72, sk);
+      }
+      if (this._rimLight) this._rimLight.intensity = lerp(this._rimLight.intensity, 0.50, sk);
     } else {
       const camCfg = isClose ? CLOSEUP_CAM : ROOM_CAM;
       const ak = springK(4.2, dt);
@@ -669,10 +738,11 @@ export class VRMStage {
         this._faceFill.position.set(worldX, this._camY + 0.08, 1.35);
         this._faceFill.intensity = lerp(this._faceFill.intensity, isClose ? 0.92 : 0.32, sk);
       }
+      if (this._rimLight) this._rimLight.intensity = lerp(this._rimLight.intensity, 0.24, sk);
     }
 
-    const lookAtUser = isClose || this._state === "LISTENING" || this._state === "SPEAKING" || performance.now() < this._gazeUserUntil;
-    this._curTilt = lerp(this._curTilt, this._targetTilt, springK(6.0, dt));
+    const lookAtUser = this._state !== "THINKING" && (isClose || this.isPortrait() || this._state === "LISTENING" || this._state === "SPEAKING" || performance.now() < this._gazeUserUntil);
+    this._curTilt = lerp(this._curTilt, this._targetTilt, springK(6.8, dt));
     this._motion.setHeadTilt(this._curTilt);
     this._motion.setMouthLevel(this._mouthCur);
     if (this._motion.setCloseup) this._motion.setCloseup(isClose);
@@ -680,12 +750,14 @@ export class VRMStage {
     this._motion.update(vrm, dt);
 
     if (this._lookObj) {
-      if (lookAtUser) {
-        this._idleYaw = lerp(this._idleYaw, 0, springK(5.0, dt));
-        this._idlePitch = lerp(this._idlePitch, 0.02, springK(5.0, dt));
-      } else if (this._state === "THINKING") {
-        this._idleYaw = lerp(this._idleYaw, -0.34, springK(4.0, dt));
-        this._idlePitch = lerp(this._idlePitch, 0.18, springK(4.0, dt));
+      if (this._state === "THINKING") {
+        this._idleYaw = lerp(this._idleYaw, -0.32 + Math.sin(this._t * 0.9) * 0.10, springK(4.2, dt));
+        this._idlePitch = lerp(this._idlePitch, 0.20 + Math.cos(this._t * 0.7) * 0.05, springK(4.2, dt));
+      } else if (lookAtUser) {
+        const dartX = this._state === "SPEAKING" ? Math.sin(this._t * 1.9) * 0.06 : Math.sin(this._t * 0.65) * 0.03;
+        const dartY = this._state === "SPEAKING" ? 0.02 + Math.cos(this._t * 2.4) * 0.025 : 0.02;
+        this._idleYaw = lerp(this._idleYaw, dartX, springK(5.2, dt));
+        this._idlePitch = lerp(this._idlePitch, dartY, springK(5.2, dt));
       } else if (this._t >= this._nextLook) {
         const act = ACTIVITY_GAZE[this._anchorId] || { yaw: 0.38, pitch: -0.14 };
         const briefUserGlance = Math.random() < 0.22;
@@ -707,11 +779,14 @@ export class VRMStage {
       this._mouthCur = lerp(this._mouthCur, this._mouthTarget, rate);
       if (this._mouthTarget === 0 && this._mouthCur < 0.02) this._mouthCur = 0;
       const m = this._mouthCur > 0 ? Math.pow(this._mouthCur, 0.65) : 0;
-      const ek = springK(7.5, dt);
+      const ek = springK(9.0, dt);
       for (const name of EXPR_KEYS) {
         let tgt = Number(this._targetBlend[name] || 0);
-        if (m > 0.18 && name === "happy") tgt = Math.min(0.9, tgt + m * 0.16);
-        if (m > 0.45 && name === "surprised") tgt = Math.min(0.65, tgt + (m - 0.4) * 0.28);
+        const vocalGain = this.isPortrait() ? 1.45 : 1.0;
+        if (this._state === "THINKING" && name === "lookUp") tgt = Math.max(tgt, 0.28 + Math.sin(this._t * 1.1) * 0.06);
+        if (this._state === "THINKING" && name === "surprised") tgt = Math.max(tgt, 0.12);
+        if (m > 0.12 && name === "happy") tgt = Math.min(0.92, tgt + m * 0.16 * vocalGain);
+        if (m > 0.28 && name === "surprised") tgt = Math.min(0.74, tgt + (m - 0.26) * 0.30 * vocalGain);
         this._curBlend[name] = lerp(Number(this._curBlend[name] || 0), tgt, ek);
         this._setExprCompat(em, name, this._curBlend[name]);
       }

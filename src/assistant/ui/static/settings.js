@@ -20,6 +20,7 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   const glassResetBtn = document.getElementById("glass-reset-btn");
 
   const worldsLevelSwitch = document.getElementById("worlds-level-switch");
+  const worldsControlsWrap = document.getElementById("worlds-controls-wrap");
   const worldsLevelEdit = document.getElementById("worlds-level-edit");
   const worldEditOpen = document.getElementById("world-edit-open");
   const worldEditBack = document.getElementById("world-edit-back");
@@ -71,6 +72,7 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   const thinkingFillersToggle = document.getElementById("thinking-fillers-toggle");
 
   const infoModel = document.getElementById("info-model");
+  const infoKb = document.getElementById("info-kb");
   const infoVoice = document.getElementById("info-voice");
   const infoPersona = document.getElementById("info-persona");
 
@@ -223,9 +225,30 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     if (entitiesModalBackdrop) entitiesModalBackdrop.classList.add("hidden");
   }
 
+  function syncStageMode(mode) {
+    const clean = String(mode || "portrait").toLowerCase() === "world" ? "world" : "portrait";
+    document.querySelectorAll("[data-stage-mode]").forEach((b) => b.classList.toggle("active", b.dataset.stageMode === clean));
+    if (worldsControlsWrap) worldsControlsWrap.classList.toggle("hidden", clean !== "world");
+    if (clean === "portrait" && inEditScene) showWorldLevel(false);
+    if (presence?.setStageMode) presence.setStageMode(clean);
+  }
+
+  async function setStageMode(mode) {
+    const clean = String(mode || "portrait").toLowerCase() === "world" ? "world" : "portrait";
+    syncStageMode(clean);
+    try {
+      const res = await fetch("/api/settings", { method: "POST", headers: headers(), body: JSON.stringify({ ui: { stage_mode: clean } }) });
+      if (res.ok) {
+        const d = await res.json();
+        if (d.world) { renderWorld(d.world); if (onWorldChange) onWorldChange(d.world); }
+      }
+    } catch (_e) {}
+  }
+
   function renderWorld(payload) {
     const prevPlace = lastWorld?.life?.place_id;
     lastWorld = payload;
+    if (payload?.stage_mode === "portrait" || payload?.stage_mode === "world") syncStageMode(payload.stage_mode);
     const life = payload?.life || {};
     if (prevPlace && life.place_id && prevPlace !== life.place_id) setScanNote("", 0);
     const places = payload?.places || [];
@@ -449,7 +472,11 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
       if (!res.ok) return;
       const data = await res.json();
       if (infoModel) infoModel.textContent = data.info?.model || "—";
-      if (infoVoice) infoVoice.textContent = `${data.info?.voice_provider || "—"} (${data.info?.voice_model || "—"})`;
+      if (infoKb) infoKb.textContent = `KB ${data.info?.kb_count ?? 0}`;
+      if (infoVoice) {
+        const rate = data.info?.voice_rate ? ` · ${data.info.voice_rate}` : "";
+        infoVoice.textContent = `${data.info?.voice_provider || "—"} (${data.info?.voice_model || "—"})${rate}`;
+      }
       if (infoPersona) infoPersona.textContent = data.info?.persona_name || "Aria";
       if (thinkingFillersToggle && typeof data.voice?.thinking_fillers === "boolean") {
         thinkingFillersToggle.checked = data.voice.thinking_fillers;
@@ -464,6 +491,7 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   function bind() {
     document.querySelectorAll("[data-settings-sub]").forEach((b) => b.addEventListener("click", () => switchSubTab(b.dataset.settingsSub)));
     document.querySelectorAll("[data-theme-btn]").forEach((b) => b.addEventListener("click", () => applyTheme(b.dataset.themeBtn)));
+    document.querySelectorAll("[data-stage-mode]").forEach((b) => b.addEventListener("click", () => setStageMode(b.dataset.stageMode)));
     const onInput = () => applyGlassSettings({ panelOpacity: glassOpacityRange?.value, glassBlur: glassBlurRange?.value, bubbleOpacity: bubbleOpacityRange?.value, textOpacity: textOpacityRange?.value }, true);
     for (const el of [glassOpacityRange, glassBlurRange, bubbleOpacityRange, textOpacityRange]) if (el) el.addEventListener("input", onInput);
     if (glassResetBtn) glassResetBtn.addEventListener("click", () => applyGlassSettings(GLASS_DEFAULTS, true));
@@ -565,6 +593,6 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   return {
     bind, loadGlassSettings, switchSubTab, loadWorld, renderWorld, interactAnchor,
     loadAssistantSettings, loadApps, loadEntities, summonEntity, dismissEntity,
-    syncThemeButtons, isVoiceSyncEnabled: () => voiceSyncEnabled,
+    syncThemeButtons, syncStageMode, isVoiceSyncEnabled: () => voiceSyncEnabled,
   };
 }

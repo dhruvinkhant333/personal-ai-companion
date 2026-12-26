@@ -25,7 +25,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=None, help="Override loopback port (default: 8765 or COMPANION_UI_PORT).")
     args = parser.parse_args()
     server = create_server(port=args.port)
-    server.bridge.warm_fillers()
+    if server.bridge.thinking_fillers:
+        server.bridge.warm_fillers()
     host, port = server.server_address[:2]
     url = f"http://{host}:{port}"
     print(f"Personal AI Companion UI running at {url} (Ctrl+C to stop)", flush=True)
