@@ -30,11 +30,41 @@ REFLECTION_SCHEMA: dict[str, Any] = {
                 },
             },
         },
+        "new_fillers": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["lang", "mood", "text", "confidence"],
+                "properties": {
+                    "lang": {"type": "string"},
+                    "mood": {"type": "string"},
+                    "text": {"type": "string"},
+                    "confidence": {"type": "number"},
+                },
+            },
+        },
+        "expression_notes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["topic_key", "when_tags", "note", "confidence"],
+                "properties": {
+                    "topic_key": {"type": "string"},
+                    "when_tags": {"type": "string"},
+                    "note": {"type": "string"},
+                    "confidence": {"type": "number"},
+                },
+            },
+        },
     },
 }
 
 _MIN_CONFIDENCE = 0.6
+_MIN_FILLER_CONFIDENCE = 0.75
 _MAX_LESSONS = 2
+_MAX_FILLERS = 1
+_MAX_EXPR_NOTES = 1
+_MAX_FILLER_WORDS = 5
 _MAX_CTX_CHARS = 600
 _UNSAFE_LESSON_RE = re.compile(
     r"\b(?:bypass\s+permission|skip\s+confirmation|ignore\s+permission|"
@@ -51,7 +81,10 @@ _REFLECT_SYSTEM = (
     "- lessons: AT MOST 2 durable, actionable lessons about helping this user better. "
     "Each needs a short snake_case topic_key, situational when_tags (keywords), concise lesson, "
     "and confidence 0.0-1.0. Skip ephemeral chit-chat. NEVER propose bypassing permissions, "
-    "approvals, or security rules."
+    "approvals, or security rules.\n"
+    "- new_fillers (optional, 0-1): short natural thinking filler phrase (<=5 words) matching the "
+    "user's Hinglish/English conversational style (lang: 'hinglish'|'en', mood: 'thinking'|'calm'|'playful', confidence >= 0.75).\n"
+    "- expression_notes (optional, 0-1): situational facial expression preference (topic_key, when_tags, note, confidence)."
 )
 
 
@@ -72,6 +105,7 @@ def consolidate_session(
     min_messages: int = 4,
     entity_id: str = "aria",
     entity_kind: str = "companion",
+    on_filler_learned: Any = None,
 ) -> dict[str, Any]:
     """Consolidate a chat session into 1 episode + up to 2 durable lessons."""
     if str(entity_kind or "").strip().lower() == "pet":
@@ -143,6 +177,48 @@ def consolidate_session(
             else:
                 skipped += 1
 
+    expr_saved: list[dict[str, Any]] = []
+    raw_expr = data.get("expression_notes")
+    if isinstance(raw_expr, list):
+        for item in raw_expr[:_MAX_EXPR_NOTES]:
+            if not isinstance(item, dict):
+                continue
+            raw_tk = str(item.get("topic_key") or "").strip().lower()
+            note_txt = str(item.get("note") or item.get("lesson") or "").strip()
+            when_tags = str(item.get("when_tags") or "").strip()
+            conf = _safe_confidence(item.get("confidence"))
+            if not note_txt or conf < _MIN_CONFIDENCE or _UNSAFE_LESSON_RE.search(note_txt):
+                continue
+            tk = raw_tk if raw_tk.startswith("expr_") else f"expr_{raw_tk or 'style'}"
+            stored = store.upsert_lesson(tk, when_tags, note_txt, conf, source_session_id=sid, entity_id=eid)
+            if stored is not None:
+                expr_saved.append(stored)
+
+    fillers_saved: list[dict[str, Any]] = []
+    raw_fillers = data.get("new_fillers")
+    if isinstance(raw_fillers, list):
+        for item in raw_fillers[:_MAX_FILLERS]:
+            if not isinstance(item, dict):
+                continue
+            lang = str(item.get("lang") or "").strip().lower()
+            fmood = str(item.get("mood") or "thinking").strip().lower()
+            ftext = " ".join(str(item.get("text") or "").split()).strip()
+            conf = _safe_confidence(item.get("confidence"))
+            if (
+                lang not in {"hinglish", "en"}
+                or fmood not in {"thinking", "calm", "playful"}
+                or not ftext
+                or len(ftext.split()) > _MAX_FILLER_WORDS
+                or conf < _MIN_FILLER_CONFIDENCE
+            ):
+                continue
+            stored_f = store.add_filler(eid, lang, fmood, ftext, source="learned")
+            if stored_f is not None:
+                fillers_saved.append(stored_f)
+                if callable(on_filler_learned):
+                    try: on_filler_learned(stored_f)
+                    except Exception: pass
+
     return {
         "status": "ok",
         "session_id": sid,
@@ -150,6 +226,8 @@ def consolidate_session(
         "episode": episode,
         "lessons_saved": saved,
         "lessons_skipped": skipped,
+        "fillers_saved": fillers_saved,
+        "expression_notes_saved": expr_saved,
     }
 
 

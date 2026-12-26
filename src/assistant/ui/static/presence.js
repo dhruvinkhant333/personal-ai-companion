@@ -41,8 +41,11 @@ function findUrlByStem(urls, stems) {
 
 class PresenceController {
   constructor() {
-    this._root = this._canvas = this._ctx = this._bgImg = this._fgImg = this._spriteWrap = this._spriteImg = this._markers = this._raf = this._ro = null;
+    this._root = this._canvas = this._ctx = this._bgImg = this._vrmCanvas = this._vrm = this._fgImg = this._spriteWrap = this._spriteImg = this._markers = this._raf = this._ro = null;
     this._t = this._lastTs = this._audio = 0;
+    this._vrmReady = false;
+    this._vrmInitStarted = false;
+    this._expr = { name: "soft_smile", blend: null };
     this._w = this._h = 1;
     this._life = { time_slot: "night", scene_id: "cozy_lamp", place_id: "home", anchor_id: "desk", anchor_x: 0.30, anchor_y: 0.72, anchor_scale: 1.0, posture: "seated_alert" };
     this._places = [];
@@ -79,6 +82,8 @@ class PresenceController {
     this._bgImg = document.createElement("img");
     this._bgImg.className = "room-bg-img hidden";
     this._bgImg.alt = "";
+    this._vrmCanvas = document.createElement("canvas");
+    this._vrmCanvas.className = "aria-vrm-canvas hidden";
     this._spriteWrap = document.createElement("div");
     this._spriteWrap.className = "aria-sprite-wrap hidden";
     this._spriteImg = document.createElement("img");
@@ -94,7 +99,7 @@ class PresenceController {
     this._markers.className = "anchor-markers";
     const vignette = document.createElement("div");
     vignette.className = "room-vignette";
-    containerEl.append(this._canvas, this._bgImg, this._spriteWrap, this._fgImg, this._occLayer, this._markers, vignette);
+    containerEl.append(this._canvas, this._bgImg, this._vrmCanvas, this._spriteWrap, this._fgImg, this._occLayer, this._markers, vignette);
     this._resize();
     if (typeof ResizeObserver !== "undefined") { this._ro = new ResizeObserver(this._onResize); this._ro.observe(containerEl); }
     window.addEventListener("resize", this._onResize);
@@ -103,7 +108,65 @@ class PresenceController {
     this._applyAssets();
     this._renderMarkers();
     this._syncLoop();
+    this._tryInitVrm();
     return this;
+  }
+
+  async _tryInitVrm() {
+    if (this._vrmInitStarted || !this._vrmCanvas) return;
+    this._vrmInitStarted = true;
+    window.__ariaVrmStatus = "loading";
+    try {
+      const checks = await Promise.all([
+        fetch("/static/vendor/three-vrm.module.min.js", { method: "HEAD", cache: "no-store" }),
+        fetch("/static/vendor/GLTFLoader.js", { method: "HEAD", cache: "no-store" }),
+        fetch("/static/vendor/BufferGeometryUtils.js", { method: "HEAD", cache: "no-store" }),
+        fetch("/api/entities/aria/avatar", { method: "HEAD", cache: "no-store" }),
+      ]);
+      const names = ["three-vrm.module.min.js", "GLTFLoader.js", "BufferGeometryUtils.js", "avatar.vrm"];
+      const missing = names.filter((_n, i) => !checks[i].ok);
+      if (missing.length) {
+        const msg = `missing assets: ${missing.join(", ")}`;
+        window.__ariaVrmStatus = `error: ${msg}`;
+        console.warn("[VRM]", msg);
+        return;
+      }
+      const avType = (checks[3].headers.get("content-type") || "").toLowerCase();
+      if (!avType.includes("gltf") && !avType.includes("octet-stream")) {
+        const msg = `avatar is not VRM (${avType || "unknown content-type"})`;
+        window.__ariaVrmStatus = `error: ${msg}`;
+        console.warn("[VRM]", msg);
+        return;
+      }
+      console.info("[VRM] Loading MToon cel-shaded stage...");
+      const mod = await import("/static/vrm_stage.js");
+      if (!this._vrmCanvas) return;
+      const stage = new mod.VRMStage(this._vrmCanvas, {
+        vrmUrl: "/api/entities/aria/avatar",
+        exprUrl: "/api/entities/aria/expressions",
+      });
+      const ok = await stage.init();
+      if (!ok || !this._vrmCanvas) {
+        stage.destroy();
+        window.__ariaVrmStatus = "error: stage init returned false";
+        console.warn("[VRM] Stage init aborted.");
+        return;
+      }
+      this._vrm = stage;
+      this._vrmReady = true;
+      this._vrmCanvas.classList.remove("hidden");
+      this._vrm.setState(this._state);
+      this._vrm.setLife(this._life);
+      if (this._expr?.name) this._vrm.setExpression(this._expr.name, this._expr.blend);
+      this._applyAssets();
+      this._renderOccupants();
+      window.__ariaVrmStatus = "ready";
+      console.info("[VRM] Ready.");
+    } catch (err) {
+      const reason = err?.message || String(err);
+      window.__ariaVrmStatus = `error: ${reason}`;
+      console.error("[VRM] Failed to initialize 3D stage:", err);
+    }
   }
 
   onInteract(cb) { this._interactCb = typeof cb === "function" ? cb : null; }
@@ -112,12 +175,20 @@ class PresenceController {
     this._pinCb = this._pinMode && typeof onPick === "function" ? onPick : null;
     if (this._root) this._root.classList.toggle("pin-mode", this._pinMode);
   }
-  setLife(snap) { if (snap && typeof snap === "object") { this._life = { ...this._life, ...snap }; this._applyAssets(); this._renderMarkers(); } }
+  setLife(snap) {
+    if (snap && typeof snap === "object") {
+      this._life = { ...this._life, ...snap };
+      if (this._vrm) this._vrm.setLife(this._life);
+      this._applyAssets();
+      this._renderMarkers();
+    }
+  }
   setWorld(payload) {
     if (!payload || typeof payload !== "object") return;
     if (Array.isArray(payload.places)) this._places = payload.places;
     if (payload.life && typeof payload.life === "object") this._life = { ...this._life, ...payload.life };
     if (Array.isArray(payload.occupants)) this._occupants = payload.occupants;
+    if (this._vrm) this._vrm.setLife(this._life);
     this._applyAssets();
     this._renderOccupants();
     this._renderMarkers();
@@ -144,7 +215,7 @@ class PresenceController {
     const occs = Array.isArray(this._occupants) ? this._occupants : [];
     this._occLayer.textContent = "";
     for (const o of occs) {
-      if (o.origin === "native" && this._spriteWrap && !this._spriteWrap.classList.contains("hidden")) continue;
+      if (o.origin === "native" && ((this._vrmReady) || (this._spriteWrap && !this._spriteWrap.classList.contains("hidden")))) continue;
       const badge = document.createElement("div");
       badge.className = "occupant-badge";
       badge.style.left = `${(Number(o.x ?? 0.31) * 100).toFixed(1)}%`;
@@ -169,9 +240,21 @@ class PresenceController {
       this._occLayer.appendChild(badge);
     }
   }
-  setState(next) { this._state = String(next || "IDLE").toUpperCase(); if (this._root) this._root.dataset.state = this._state; this._applyAssets(); }
+  setState(next) {
+    this._state = String(next || "IDLE").toUpperCase();
+    if (this._root) this._root.dataset.state = this._state;
+    if (this._vrm) this._vrm.setState(this._state);
+    this._applyAssets();
+  }
   setTheme(next) { this._theme = next === "warm" ? "warm" : "midnight"; }
-  setAudioLevel(level) { this._audio = Math.max(0, Math.min(1, Number(level) || 0)); }
+  setAudioLevel(level) {
+    this._audio = Math.max(0, Math.min(1, Number(level) || 0));
+    if (this._vrm) this._vrm.setAudioLevel(this._audio);
+  }
+  setExpression(name, blend = null) {
+    this._expr = { name: String(name || "neutral"), blend };
+    if (this._vrm) this._vrm.setExpression(this._expr.name, blend);
+  }
   setCustomScenes(files) { this._scenes = Array.isArray(files) ? files.filter((s) => typeof s === "string") : []; this._applyAssets(); }
   _swapImg(img, url) { if (url && img.dataset.src !== url) { img.src = url; img.dataset.src = url; } }
 
@@ -195,7 +278,7 @@ class PresenceController {
     this._fgImg.classList.toggle("hidden", !fg);
 
     const stems = [`aria_${String(this._life.posture || "").toLowerCase()}`, `aria_${this._state.toLowerCase()}`, "aria_idle", "aria"];
-    const sp = (place && findUrlByStem(place.sprites, stems)) || findFlatAsset(this._scenes, stems);
+    const sp = this._vrmReady ? null : ((place && findUrlByStem(place.sprites, stems)) || findFlatAsset(this._scenes, stems));
     this._swapImg(this._spriteImg, sp);
     this._spriteWrap.classList.toggle("hidden", !sp);
 
@@ -405,7 +488,7 @@ class PresenceController {
       else if (pid === "lab") this._drawLab(ctx, w, h, p, warm);
       else this._drawHome(ctx, w, h, p, warm);
     }
-    if (!this._spriteWrap || !this._spriteWrap.classList.contains("hidden")) return;
+    if (this._vrmReady || !this._spriteWrap || !this._spriteWrap.classList.contains("hidden")) return;
 
     // Subtle organic ambient presence glow smoothly following the active object anchor
     const cx = w * this._ax, cy = h * (this._ay - 0.14), r = Math.min(w, h) * 0.14 * this._asc;
@@ -432,8 +515,11 @@ class PresenceController {
     if (this._ro) { this._ro.disconnect(); this._ro = null; }
     window.removeEventListener("resize", this._onResize);
     document.removeEventListener("visibilitychange", this._onVis);
+    if (this._vrm) { this._vrm.destroy(); this._vrm = null; }
+    this._vrmReady = false;
+    this._vrmInitStarted = false;
     if (this._root) this._root.removeEventListener("click", this._onStageClick);
-    this._root = this._canvas = this._ctx = this._bgImg = this._fgImg = this._spriteImg = this._spriteWrap = this._markers = null;
+    this._root = this._canvas = this._ctx = this._bgImg = this._vrmCanvas = this._fgImg = this._spriteImg = this._spriteWrap = this._markers = null;
   }
 }
 

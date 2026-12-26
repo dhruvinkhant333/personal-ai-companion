@@ -8,13 +8,59 @@ from typing import Any
 
 _SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _AVATAR_EXTS = (".webp", ".png", ".jpg", ".jpeg")
+_EXPR_PREFIX_RE = re.compile(r"^\s*\[expr:([a-z0-9_]+)\]\s*", re.IGNORECASE)
+_EXPR_ANY_RE = re.compile(r"\[expr:([a-z0-9_]+)\]\s*", re.IGNORECASE)
+
+_OLD_ARIA_PERSONA = (
+    "warm, grounded, natural friend — concise, honest, never robotic or formal. "
+    "Speak English or Roman Hinglish naturally."
+)
+_NEW_ARIA_PERSONA = (
+    "warm, sharp, playfully witty friend sitting right beside Leo — natural Hinglish/English rhythm, "
+    "grounded honesty, light humor when the vibe fits (never when Leo is stressed or tired), and short "
+    "conversational replies. Zero robotic support-bot phrasing."
+)
+
+DEFAULT_EXPRESSIONS: dict[str, dict[str, Any]] = {
+    "neutral": {"blend": {"neutral": 1.0}, "head_tilt": 0.0},
+    "soft_smile": {"blend": {"happy": 0.35, "relaxed": 0.35}, "head_tilt": 0.04},
+    "happy": {"blend": {"happy": 0.85, "relaxed": 0.15}, "head_tilt": 0.06},
+    "teasing_smirk": {"blend": {"happy": 0.45, "relaxed": 0.2, "lookRight": 0.18}, "head_tilt": 0.11},
+    "curious_tilt": {"blend": {"surprised": 0.25, "happy": 0.15}, "head_tilt": -0.14},
+    "thinking": {"blend": {"neutral": 0.4, "relaxed": 0.25, "lookUp": 0.25}, "head_tilt": 0.09},
+    "surprised": {"blend": {"surprised": 0.85}, "head_tilt": -0.05},
+    "sleepy": {"blend": {"relaxed": 0.75, "blink": 0.45}, "head_tilt": 0.08},
+    "warm_care": {"blend": {"happy": 0.4, "relaxed": 0.5, "sad": 0.12}, "head_tilt": -0.07},
+}
+
+
+def extract_expression_tag(text: str) -> tuple[str | None, str]:
+    """Strip any [expr:<name>] tag from text and return (first_expr_name_or_None, clean_text)."""
+    raw = str(text or "")
+    expr_name: str | None = None
+    m = _EXPR_PREFIX_RE.match(raw)
+    if m:
+        expr_name = m.group(1).strip().lower()
+        raw = raw[m.end():]
+    if expr_name is None:
+        m_any = _EXPR_ANY_RE.search(raw)
+        if m_any:
+            expr_name = m_any.group(1).strip().lower()
+    cleaned = _EXPR_ANY_RE.sub("", raw)
+    return expr_name, cleaned
+
+
+def strip_expression_tags(text: str) -> str:
+    """Remove all [expr:...] tags cleanly from visible text, logs, or TTS input."""
+    return extract_expression_tag(text)[1]
+
 
 DEFAULT_ENTITIES: dict[str, dict[str, Any]] = {
     "aria": {
         "id": "aria", "name": "Aria", "kind": "companion", "gender": "female",
         "aliases": ["aria"],
         "tagline": "Warm everyday companion",
-        "persona": "warm, grounded, natural friend — concise, honest, never robotic or formal. Speak English or Roman Hinglish naturally.",
+        "persona": _NEW_ARIA_PERSONA,
         "home_worlds": ["home", "rooftop"],
         "voice": {"provider": "edge", "voice_id": "en-IN-NeerjaNeural", "rate": "+4%"},
         "theme_preset": {"theme": "warm", "accent": "amber"},
@@ -44,7 +90,7 @@ def _valid_slug(raw: str) -> str:
     return slug
 
 
-def _norm_manifest(slug: str, raw: dict[str, Any], avatar_url: str | None = None) -> dict[str, Any]:
+def _norm_manifest(slug: str, raw: dict[str, Any], avatar_url: str | None = None, has_vrm: bool = False) -> dict[str, Any]:
     base = DEFAULT_ENTITIES.get(slug, {})
     kind = str(raw.get("kind") or base.get("kind") or "companion").strip().lower()
     if kind not in {"companion", "specialist", "pet"}:
@@ -79,6 +125,7 @@ def _norm_manifest(slug: str, raw: dict[str, Any], avatar_url: str | None = None
             "reminders": bool(tools_in.get("reminders", base.get("tools", {}).get("reminders", kind != "pet"))),
         },
         "avatar_url": avatar_url,
+        "has_vrm": bool(has_vrm),
     }
 
 
@@ -101,6 +148,19 @@ class EntityRegistry:
                 if not manifest.is_file():
                     folder.mkdir(parents=True, exist_ok=True)
                     manifest.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+                elif slug == "aria":
+                    try:
+                        cur = json.loads(manifest.read_text(encoding="utf-8"))
+                        if isinstance(cur, dict) and str(cur.get("persona") or "").strip() == _OLD_ARIA_PERSONA:
+                            cur["persona"] = _NEW_ARIA_PERSONA
+                            manifest.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
+                    except (OSError, json.JSONDecodeError):
+                        pass
+                if slug == "aria":
+                    expr_path = folder / "expressions.json"
+                    if not expr_path.is_file():
+                        folder.mkdir(parents=True, exist_ok=True)
+                        expr_path.write_text(json.dumps(DEFAULT_EXPRESSIONS, indent=2) + "\n", encoding="utf-8")
         except OSError:
             pass
 
@@ -111,14 +171,50 @@ class EntityRegistry:
                 return cand, f"/api/entities/{slug}/avatar"
         return None, None
 
-    def avatar_file(self, entity_id: str) -> Path | None:
+    def vrm_file(self, entity_id: str) -> Path | None:
         slug = _valid_slug(entity_id)
         base = self.entities_dir.resolve()
         folder = (base / slug).resolve()
         if not folder.is_relative_to(base) or not folder.is_dir():
             return None
+        cand = (folder / "avatar.vrm").resolve()
+        return cand if cand.is_relative_to(folder) and cand.is_file() else None
+
+    def avatar_file(self, entity_id: str, prefer_vrm: bool = False) -> Path | None:
+        slug = _valid_slug(entity_id)
+        base = self.entities_dir.resolve()
+        folder = (base / slug).resolve()
+        if not folder.is_relative_to(base) or not folder.is_dir():
+            return None
+        if prefer_vrm:
+            vrm = (folder / "avatar.vrm").resolve()
+            if vrm.is_relative_to(folder) and vrm.is_file():
+                return vrm
         path, _url = self._avatar_for(slug, folder)
         return path
+
+    def expressions_file(self, entity_id: str) -> Path | None:
+        slug = _valid_slug(entity_id)
+        base = self.entities_dir.resolve()
+        folder = (base / slug).resolve()
+        if not folder.is_relative_to(base) or not folder.is_dir():
+            return None
+        cand = (folder / "expressions.json").resolve()
+        return cand if cand.is_relative_to(folder) and cand.is_file() else None
+
+    def load_expressions(self, entity_id: str) -> dict[str, dict[str, Any]]:
+        try:
+            p = self.expressions_file(entity_id)
+        except ValueError:
+            p = None
+        if p is not None:
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw:
+                    return raw
+            except (OSError, json.JSONDecodeError):
+                pass
+        return {k: {"blend": dict(v["blend"]), "head_tilt": v["head_tilt"]} for k, v in DEFAULT_EXPRESSIONS.items()}
 
     def _load_all(self) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
@@ -138,7 +234,8 @@ class EntityRegistry:
                     continue
                 if isinstance(raw, dict):
                     _p, av_url = self._avatar_for(slug, child)
-                    out[slug] = _norm_manifest(slug, raw, avatar_url=av_url)
+                    has_vrm = (child / "avatar.vrm").is_file()
+                    out[slug] = _norm_manifest(slug, raw, avatar_url=av_url, has_vrm=has_vrm)
         if not out:
             for slug, spec in DEFAULT_ENTITIES.items():
                 out[slug] = _norm_manifest(slug, spec)

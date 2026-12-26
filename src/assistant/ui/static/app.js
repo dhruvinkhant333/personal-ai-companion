@@ -596,6 +596,8 @@ async function sendChat(message) {
     }
     await consumeSSE(res, (ev, data) => {
       if (ev === "state") setUIState(data.state);
+      else if (ev === "expression") AriaPresence.setExpression(data.name, data.blend);
+      else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
       else if (ev === "kb") attachKbChips(assistant.wrap, data.hits || []);
       else if (ev === "thinking") {
         if (data.notice) assistant.body.textContent = data.notice;
@@ -735,14 +737,16 @@ async function stopVoiceStream() {
     }
     await consumeSSE(res, (ev, data) => {
       if (ev === "state") setUIState(data.state);
+      else if (ev === "expression") AriaPresence.setExpression(data.name, data.blend);
+      else if (ev === "mouth") AriaPresence.setAudioLevel(data.level);
       else if (ev === "transcript") {
         addBubble("user", data.text || "");
         assistant = addBubble("assistant", "Thinking...");
       } else if (ev === "kb" && assistant) attachKbChips(assistant.wrap, data.hits || []);
       else if (ev === "memory_hint" && data.content) renderMemoryHint(data.category || "personal", data.content);
       else if (ev === "audio_start") startSynced(data);
-      else if (ev === "audio_end") flushInstant();
-      else if (ev === "audio_error") flushInstant();
+      else if (ev === "audio_end") { AriaPresence.setAudioLevel(0); flushInstant(); }
+      else if (ev === "audio_error") { AriaPresence.setAudioLevel(0); flushInstant(); }
       else if (ev === "tool" && assistant) {
         assistant.body.textContent = data.status === "running"
           ? `Running ${data.name || data.tool}...`
@@ -767,6 +771,7 @@ async function stopVoiceStream() {
         target.wrap.className = "bubble error";
         target.body.textContent = data.message || "Voice error.";
       } else if (ev === "done") {
+        AriaPresence.setAudioLevel(0);
         if (!revealed && fullText) flushInstant();
         if (assistant && !fullText && assistant.body.textContent === "Thinking...") renderFormattedText(assistant.body, data.reply || "(empty reply)");
         if (openDrawerTab === "memory") loadMemories();
@@ -853,6 +858,7 @@ pttBtn.addEventListener("click", async () => {
   if (!isListening) {
     try {
       if (currentState === "SPEAKING") {
+        AriaPresence.setAudioLevel(0);
         await fetch("/api/voice/interrupt", { method: "POST", headers: headers(), body: JSON.stringify({}) }).catch(() => {});
       }
       const lang = activeLang();

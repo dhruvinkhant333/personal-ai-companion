@@ -125,7 +125,52 @@ CREATE TRIGGER IF NOT EXISTS lessons_au AFTER UPDATE ON lessons BEGIN
     INSERT INTO lessons_fts(rowid, topic_key, when_tags, lesson)
     VALUES (new.id, new.topic_key, new.when_tags, new.lesson);
 END;
+CREATE TABLE IF NOT EXISTS voice_fillers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_id TEXT NOT NULL DEFAULT 'aria',
+    lang TEXT NOT NULL,
+    mood TEXT NOT NULL DEFAULT 'thinking',
+    length_tier TEXT NOT NULL DEFAULT 'short',
+    text TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'seed',
+    status TEXT NOT NULL DEFAULT 'active',
+    uses INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_voice_fillers_lookup ON voice_fillers(entity_id, lang, status);
 """
+
+_VALID_FILLER_LANGS = frozenset({"hinglish", "en"})
+_VALID_FILLER_MOODS = frozenset({"thinking", "calm", "playful"})
+_VALID_FILLER_TIERS = frozenset({"short", "long", "bridge"})
+_ARIA_SEED_FILLERS: tuple[tuple[str, str, str, str], ...] = (
+    # short (~0.7-1.2s)
+    ("hinglish", "calm", "short", "Hmm..."),
+    ("hinglish", "thinking", "short", "Ek second..."),
+    ("hinglish", "calm", "short", "Achha, suno..."),
+    ("en", "thinking", "short", "One sec..."),
+    ("en", "thinking", "short", "Hmm, let's see..."),
+    # long (~1.8-3.0s)
+    ("hinglish", "thinking", "long", "Ruko, sochne do... isko sahi se dekhti hoon..."),
+    ("hinglish", "thinking", "long", "Hmm, mujhe lagta hai ki... ek second, poora check karti hoon..."),
+    ("hinglish", "playful", "long", "Ready... 1, 2, 3... thoda soch ke best answer deti hoon..."),
+    ("en", "thinking", "long", "Hold on, let me think through this properly..."),
+    ("en", "thinking", "long", "Give me a second, checking all the details..."),
+    # bridge (~1.5-2.2s, played only if main reply still isn't ready after Stage-1)
+    ("hinglish", "thinking", "bridge", "Bas ek second aur, final check kar rahi hoon..."),
+    ("hinglish", "calm", "bridge", "Thoda tricky hai, abhi batati hoon..."),
+    ("en", "thinking", "bridge", "Almost there, just wrapping it up..."),
+    # legacy starter fillers kept for continuity
+    ("hinglish", "thinking", "short", "Ruko, sochne do..."),
+    ("hinglish", "thinking", "long", "Hmm, mujhe lagta hai ki..."),
+    ("hinglish", "thinking", "short", "Ek second, dekhti hoon..."),
+    ("hinglish", "thinking", "long", "Toh main batati hoon tumko..."),
+    ("hinglish", "playful", "short", "Ready... 1, 2, 3... boom!"),
+    ("hinglish", "playful", "long", "Arre ruko, mast idea aaya..."),
+    ("en", "thinking", "short", "Hold on, let me think..."),
+    ("en", "playful", "short", "Ready... 1, 2, 3... boom!"),
+    ("en", "playful", "short", "Ooh, I've got this..."),
+)
 
 _TRIVIAL_QUERIES = frozenset({
     "hi", "hii", "hiii", "hello", "hey", "heya", "yo", "sup",
@@ -188,8 +233,125 @@ class MemoryStore:
         for tbl in ("chat_messages", "episodes", "lessons", "place_habits"):
             cols = {str(r["name"]) for r in self._conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
             if "entity_id" not in cols:
-                self._conn.execute(f"ALTER TABLE {tbl} ADD COLUMN entity_id TEXT NOT NULL DEFAULT 'aria'")
+                try:
+                    self._conn.execute(f"ALTER TABLE {tbl} ADD COLUMN entity_id TEXT NOT NULL DEFAULT 'aria'")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column name" not in str(exc).lower():
+                        raise
+        vf_cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(voice_fillers)").fetchall()}
+        if "length_tier" not in vf_cols:
+            try:
+                self._conn.execute("ALTER TABLE voice_fillers ADD COLUMN length_tier TEXT NOT NULL DEFAULT 'short'")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column name" not in str(exc).lower():
+                    raise
+        self._seed_voice_fillers()
         self._conn.commit()
+
+    @staticmethod
+    def _norm_filler_text(text: str) -> str:
+        return re.sub(r"\s+", " ", str(text or "").strip()).lower()
+
+    def _seed_voice_fillers(self) -> None:
+        conn = self._require_conn()
+        existing = {
+            (str(r["entity_id"]).lower(), str(r["lang"]).lower(), self._norm_filler_text(r["text"]))
+            for r in conn.execute("SELECT entity_id, lang, text FROM voice_fillers").fetchall()
+        }
+        now = _utc_now()
+        to_add = [
+            ("aria", lang, mood, tier, text, "seed", "active", 0, now)
+            for lang, mood, tier, text in _ARIA_SEED_FILLERS
+            if ("aria", lang, self._norm_filler_text(text)) not in existing
+        ]
+        if to_add:
+            conn.executemany(
+                "INSERT INTO voice_fillers (entity_id, lang, mood, length_tier, text, source, status, uses, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                to_add,
+            )
+
+    def get_filler(self, filler_id: int) -> dict[str, Any] | None:
+        row = self._require_conn().execute(
+            "SELECT id, entity_id, lang, mood, length_tier, text, source, status, uses, created_at "
+            "FROM voice_fillers WHERE id = ?",
+            (int(filler_id),),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_fillers(
+        self,
+        entity_id: str | None = None,
+        lang: str | None = None,
+        status: str = "active",
+        limit: int = 100,
+        length_tier: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        clauses, params = [], []
+        if status and status != "all":
+            clauses.append("status = ?"); params.append(status)
+        if entity_id:
+            clauses.append("entity_id = ?"); params.append(str(entity_id).strip().lower())
+        if lang:
+            clauses.append("lang = ?"); params.append(str(lang).strip().lower())
+        if length_tier:
+            clauses.append("length_tier = ?"); params.append(str(length_tier).strip().lower())
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        params.append(int(limit))
+        rows = self._require_conn().execute(
+            "SELECT id, entity_id, lang, mood, length_tier, text, source, status, uses, created_at "
+            f"FROM voice_fillers {where}ORDER BY id ASC LIMIT ?",
+            tuple(params),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def add_filler(
+        self, entity_id: str, lang: str, mood: str, text: str, source: str = "learned", length_tier: str = "short"
+    ) -> dict[str, Any] | None:
+        eid = str(entity_id or "aria").strip().lower() or "aria"
+        nl = str(lang or "").strip().lower()
+        nm = str(mood or "thinking").strip().lower()
+        nt = str(length_tier or "short").strip().lower()
+        if nt not in _VALID_FILLER_TIERS:
+            nt = "short"
+        clean_text = " ".join(str(text or "").split()).strip()
+        if nl not in _VALID_FILLER_LANGS or nm not in _VALID_FILLER_MOODS or not clean_text:
+            return None
+        norm = self._norm_filler_text(clean_text)
+        src = "seed" if source == "seed" else "learned"
+        conn = self._require_conn()
+        rows = conn.execute(
+            "SELECT id, text, status FROM voice_fillers WHERE entity_id = ? AND lang = ?",
+            (eid, nl),
+        ).fetchall()
+        for r in rows:
+            if self._norm_filler_text(r["text"]) == norm:
+                if str(r["status"]) == "deleted":
+                    return None
+                return self.get_filler(int(r["id"]))
+        with conn:
+            cur = conn.execute(
+                "INSERT INTO voice_fillers (entity_id, lang, mood, length_tier, text, source, status, uses, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'active', 0, ?)",
+                (eid, nl, nm, nt, clean_text, src, _utc_now()),
+            )
+        return self.get_filler(int(cur.lastrowid or 0))
+
+    def increment_filler_uses(self, filler_id: int) -> None:
+        conn = self._require_conn()
+        with conn:
+            conn.execute("UPDATE voice_fillers SET uses = uses + 1 WHERE id = ?", (int(filler_id),))
+
+    def delete_filler(self, filler_id: int) -> bool:
+        conn = self._require_conn()
+        with conn:
+            cur = conn.execute(
+                "UPDATE voice_fillers SET status = 'deleted' WHERE id = ? AND status != 'deleted'",
+                (int(filler_id),),
+            )
+        return cur.rowcount > 0
 
     def add_memory(self, category: str, content: str, source: str = "user") -> dict[str, Any]:
         conn = self._require_conn()

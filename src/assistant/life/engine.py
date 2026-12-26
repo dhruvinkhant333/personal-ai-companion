@@ -131,6 +131,18 @@ def _safe_scene_json(folder: Path) -> dict[str, Any]:
         return {}
 
 
+_SLOT_MOOD_BASELINE: dict[str, tuple[str, float, float]] = {
+    "early_morning": ("calm", 0.55, 0.35),
+    "morning": ("bright", 0.80, 0.55),
+    "afternoon": ("steady", 0.72, 0.50),
+    "evening": ("warm", 0.62, 0.62),
+    "night": ("cozy", 0.48, 0.45),
+    "late_night": ("quiet", 0.28, 0.22),
+}
+_STRESS_TONE_WORDS = frozenset({"tired", "sad", "stuck", "frustrated", "exhausted", "thak", "bura", "stress", "stressed", "upset", "anxious"})
+_PLAYFUL_TONE_WORDS = frozenset({"haha", "lol", "joke", "funny", "roast", "tease", "maza", "mast", "boom", "bro", "yay", "awesome"})
+
+
 class LifeEngine:
     """Computes Aria's current world, interactive anchor, and ambient routine state."""
 
@@ -148,6 +160,34 @@ class LifeEngine:
         self.hidden_places: set[str] = {str(p).strip().lower() for p in getattr(cfg, "life_hidden_places", ()) if str(p).strip()}
         self.folders_only: bool = bool(getattr(cfg, "life_folders_only", False))
         self._idle_since: float = time.monotonic()
+        init_slot = time_slot_for_hour(self._now_fn().hour)
+        bm, be, bp = _SLOT_MOOD_BASELINE.get(init_slot, ("calm", 0.6, 0.45))
+        self._mood_state: dict[str, Any] = {"mood": bm, "energy": be, "playfulness": bp}
+
+    def note_interaction(self, user_text: str) -> dict[str, Any]:
+        """Smoothly nudge internal mood, energy, and playfulness from recent user tone."""
+        words = set(re.findall(r"[a-zA-Z]+", str(user_text or "").lower()))
+        slot = time_slot_for_hour(self._now_fn().hour)
+        base_mood, base_e, base_p = _SLOT_MOOD_BASELINE.get(slot, ("calm", 0.6, 0.45))
+        with self._lock:
+            cur_e = float(self._mood_state["energy"])
+            cur_p = float(self._mood_state["playfulness"])
+            if words & _STRESS_TONE_WORDS:
+                target_e, target_p, next_mood = max(0.25, base_e - 0.15), 0.12, "warm_care"
+            elif words & _PLAYFUL_TONE_WORDS:
+                target_e, target_p, next_mood = min(0.95, base_e + 0.12), min(0.95, base_p + 0.30), "playful"
+            else:
+                target_e, target_p, next_mood = base_e, base_p, base_mood
+            self._mood_state = {
+                "mood": next_mood,
+                "energy": round(max(0.0, min(1.0, cur_e * 0.6 + target_e * 0.4)), 3),
+                "playfulness": round(max(0.0, min(1.0, cur_p * 0.55 + target_p * 0.45)), 3),
+            }
+            return dict(self._mood_state)
+
+    def mood_state(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._mood_state)
 
     def _has_real_scene(self, pid: str, scenes_dir: Path) -> bool:
         if _find_place_asset(scenes_dir / pid, pid, "bg"):
@@ -567,6 +607,7 @@ class LifeEngine:
         mode, place, anchor = self._resolve_active(slot, places)
         posture = anchor.get("posture") or spec.get("posture", "seated_relaxed")
         activity = _human_activity(anchor.get("activity") or spec.get("activity"), posture=posture, label=anchor.get("label", ""))
+        ms = self.mood_state()
         return {
             "time_slot": slot,
             "local_time": now.strftime("%a %H:%M"),
@@ -574,6 +615,9 @@ class LifeEngine:
             "scene_id": spec.get("scene_id", "cozy_lamp"),
             "activity": activity,
             "mood": place.get("ambient_mood") or spec.get("mood", "calm"),
+            "internal_mood": ms["mood"],
+            "energy": ms["energy"],
+            "playfulness": ms["playfulness"],
             "posture": posture,
             "interaction_state": str(interaction_state or "idle").strip().lower() or "idle",
             "mode": mode,

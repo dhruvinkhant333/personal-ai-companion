@@ -158,10 +158,13 @@ def stream_edge_chunks_to_pwcat(
     cfg: Config,
     stop_check: Callable[[], bool] | None = None,
     on_audio_start: Callable[[dict[str, Any]], None] | None = None,
+    on_mouth: Callable[[float], None] | None = None,
+    pre_wait: Callable[[], None] | None = None,
 ) -> tuple[float, list[dict[str, Any]]]:
     """Fetch full reply (1 call <=350 chars; prefetched chunks >350) into ONE continuous pw-cat.
 
     Fires on_audio_start ONLY when the first decoded PCM bytes are written to pw-cat.
+    Optional pre_wait runs right before starting pw-cat so a thinking filler finishes cleanly.
     """
     chunks = split_edge_chunks(text)
     if not chunks:
@@ -171,7 +174,7 @@ def stream_edge_chunks_to_pwcat(
         raise TTSError("pw-cat not found on PATH.")
 
     from concurrent.futures import ThreadPoolExecutor
-    from assistant.voice.audio import register_playback_proc, unregister_playback_proc
+    from assistant.voice.audio import compute_pcm_rms, register_playback_proc, unregister_playback_proc
 
     t0 = time.monotonic()
     first_audio_ms = -1.0
@@ -179,6 +182,13 @@ def stream_edge_chunks_to_pwcat(
     first_dur_ms = 0
     first_cues: list[dict[str, int]] = []
     pw_proc: subprocess.Popen[bytes] | None = None
+    smooth_rms = 0.0
+
+    def _emit_mouth(level: float) -> None:
+        if on_mouth is not None:
+            try: on_mouth(round(max(0.0, min(1.0, float(level))), 3))
+            except Exception: pass
+
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             futs = [pool.submit(_fetch_mp3_with_timings, ch, cfg.voice_model, cfg.voice_rate) for ch in chunks]
@@ -195,6 +205,10 @@ def stream_edge_chunks_to_pwcat(
                 if not pcm:
                     continue
                 if idx == 0:
+                    if pre_wait is not None:
+                        pre_wait()
+                    if stop_check is not None and stop_check():
+                        break
                     all_timings = timings
                     first_dur_ms = pcm_duration_ms(pcm, _SAMPLE_RATE, _CHANNELS, _SAMPLE_WIDTH)
                     first_cues = map_word_boundaries_to_cues(
@@ -209,12 +223,13 @@ def stream_edge_chunks_to_pwcat(
                     )
                     register_playback_proc(pw_proc)
                 assert pw_proc is not None and pw_proc.stdin is not None
-                # Write first PCM bytes in small slices so barge-in & audio_start are crisp.
-                step = 4800  # 100 ms of s16le 24kHz mono
+                # Write PCM bytes in ~33 ms slices so barge-in, audio_start & ~30Hz lip-sync are snappy.
+                step = 1584 if on_mouth is not None else 4800  # 33 ms / 100 ms of s16le 24kHz mono
                 for pos in range(0, len(pcm), step):
                     if stop_check is not None and stop_check():
                         break
-                    pw_proc.stdin.write(pcm[pos : pos + step])
+                    sl = pcm[pos : pos + step]
+                    pw_proc.stdin.write(sl)
                     pw_proc.stdin.flush()
                     if first_audio_ms < 0:
                         first_audio_ms = (time.monotonic() - t0) * 1000.0
@@ -223,6 +238,11 @@ def stream_edge_chunks_to_pwcat(
                                 on_audio_start({"duration_ms": first_dur_ms, "cues": first_cues})
                             except Exception:
                                 pass
+                    if on_mouth is not None:
+                        raw = compute_pcm_rms(sl)
+                        alpha = 0.80 if raw > smooth_rms else 0.55
+                        smooth_rms = smooth_rms * (1.0 - alpha) + raw * alpha
+                        _emit_mouth(smooth_rms)
         if pw_proc is not None and pw_proc.stdin is not None:
             try: pw_proc.stdin.close()
             except OSError: pass
@@ -238,6 +258,7 @@ def stream_edge_chunks_to_pwcat(
             return first_audio_ms, all_timings
         raise TTSError(f"edge-tts batch stream failed: {exc}") from exc
     finally:
+        _emit_mouth(0.0)
         if pw_proc is not None:
             unregister_playback_proc(pw_proc)
             if pw_proc.poll() is None:

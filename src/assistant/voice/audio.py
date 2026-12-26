@@ -1,6 +1,8 @@
 """Local PipeWire push-to-talk recording and WAV playback helpers."""
 
+from array import array
 from collections.abc import Callable, Iterable
+import math
 from pathlib import Path
 import re
 import shutil
@@ -247,6 +249,23 @@ def split_sentences(text: str, min_chars: int = 24) -> list[str]:
     return merged
 
 
+def compute_pcm_rms(pcm_bytes: bytes) -> float:
+    """Return normalized RMS loudness (0.0..1.0) for signed 16-bit LE PCM bytes."""
+    usable = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if usable <= 0:
+        return 0.0
+    samples = array("h")
+    samples.frombytes(pcm_bytes[:usable])
+    if not samples:
+        return 0.0
+    acc = 0.0
+    for s in samples:
+        acc += float(s) * float(s)
+    rms = math.sqrt(acc / len(samples))
+    # Sensitive speech RMS scaling (~0..5200) for crisp consonant/vowel contrast.
+    return max(0.0, min(1.0, rms / 5200.0))
+
+
 def play_pcm_stream(
     chunk_iter: Iterable[bytes],
     sample_rate: int,
@@ -254,11 +273,23 @@ def play_pcm_stream(
     lead_silence_ms: int = 150,
     stop_event: threading.Event | None = None,
     on_start: Callable[[], None] | None = None,
+    on_mouth: Callable[[float], None] | None = None,
 ) -> None:
-    """Stream raw s16 PCM chunks via pw-cat with single startup lead silence (fallback: pw-play)."""
+    """Stream raw s16 PCM chunks via pw-cat with optional ~30Hz RMS lip-sync callback."""
     silence = b"\x00" * (max(0, int(sample_rate * lead_silence_ms / 1000)) * max(1, channels) * 2)
     eff_stop = stop_event if stop_event is not None else _ACTIVE_STOP_EVENT
+    frame_bytes = max(2, int(sample_rate * max(1, channels) * 2 * 33 // 1000))
+    if frame_bytes % 2:
+        frame_bytes += 1
+    smooth_rms = 0.0
+
+    def _emit_mouth(level: float) -> None:
+        if on_mouth is not None:
+            try: on_mouth(round(max(0.0, min(1.0, float(level))), 3))
+            except Exception: pass
+
     if eff_stop is not None and eff_stop.is_set():
+        _emit_mouth(0.0)
         return
     if shutil.which(CAT_CMD):
         proc: subprocess.Popen[bytes] | None = None
@@ -278,18 +309,29 @@ def play_pcm_stream(
                     break
                 if not chunk:
                     continue
-                if not wrote_lead:
-                    if silence:
-                        proc.stdin.write(silence)
-                    wrote_lead = True
-                    proc.stdin.write(chunk)
-                    proc.stdin.flush()
-                    if on_start is not None:
-                        try: on_start()
-                        except Exception: pass
-                    continue
-                proc.stdin.write(chunk)
-                proc.stdin.flush()
+                pos = 0
+                while pos < len(chunk):
+                    if eff_stop is not None and eff_stop.is_set():
+                        break
+                    sl = chunk[pos : pos + frame_bytes] if on_mouth is not None else chunk
+                    pos += len(sl)
+                    if not wrote_lead:
+                        if silence:
+                            proc.stdin.write(silence)
+                        wrote_lead = True
+                        proc.stdin.write(sl)
+                        proc.stdin.flush()
+                        if on_start is not None:
+                            try: on_start()
+                            except Exception: pass
+                    else:
+                        proc.stdin.write(sl)
+                        proc.stdin.flush()
+                    if on_mouth is not None:
+                        raw = compute_pcm_rms(sl)
+                        alpha = 0.80 if raw > smooth_rms else 0.55
+                        smooth_rms = smooth_rms * (1.0 - alpha) + raw * alpha
+                        _emit_mouth(smooth_rms)
             try:
                 proc.stdin.close()
             except OSError:
@@ -308,6 +350,7 @@ def play_pcm_stream(
                 return
             raise AudioError(f"Failed to stream via {CAT_CMD}: {exc}") from exc
         finally:
+            _emit_mouth(0.0)
             if proc is not None:
                 unregister_playback_proc(proc)
                 if proc.poll() is None:
@@ -318,10 +361,12 @@ def play_pcm_stream(
     pcm_all = bytearray()
     for chunk in chunk_iter:
         if eff_stop is not None and eff_stop.is_set():
+            _emit_mouth(0.0)
             return
         if chunk:
             pcm_all.extend(chunk)
     if not pcm_all or (eff_stop is not None and eff_stop.is_set()):
+        _emit_mouth(0.0)
         return
     tmp_path: Path | None = None
     try:
@@ -335,7 +380,11 @@ def play_pcm_stream(
         if on_start is not None:
             try: on_start()
             except Exception: pass
+        if on_mouth is not None:
+            raw = compute_pcm_rms(bytes(pcm_all[:frame_bytes]))
+            _emit_mouth(raw)
         play_wav(tmp_path, stop_event=eff_stop)
     finally:
+        _emit_mouth(0.0)
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)

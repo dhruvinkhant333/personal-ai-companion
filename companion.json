@@ -17,7 +17,8 @@
     "rate": "+4%",
     "length_scale": 0.92,
     "lead_silence_ms": 150,
-    "max_pause_ms": 110
+    "max_pause_ms": 110,
+    "thinking_fillers": true
   },
   "stt": {
     "beam_size": 2,

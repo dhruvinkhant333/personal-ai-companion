@@ -7,6 +7,19 @@
   <title>Aria</title>
   <link rel="stylesheet" href="/static/tokens.css" />
   <link rel="stylesheet" href="/static/layout.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/static/vendor/three.module.min.js",
+        "three/addons/loaders/GLTFLoader.js": "/static/vendor/GLTFLoader.js",
+        "three/addons/utils/BufferGeometryUtils.js": "/static/vendor/BufferGeometryUtils.js",
+        "three/examples/jsm/loaders/GLTFLoader.js": "/static/vendor/GLTFLoader.js",
+        "three/examples/jsm/utils/BufferGeometryUtils.js": "/static/vendor/BufferGeometryUtils.js",
+        "../utils/BufferGeometryUtils.js": "/static/vendor/BufferGeometryUtils.js",
+        "@pixiv/three-vrm": "/static/vendor/three-vrm.module.min.js"
+      }
+    }
+  </script>
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -249,6 +262,10 @@
           <label class="toggle-row">
             <span>Voice-Synced Text</span>
             <input id="voice-sync-toggle" type="checkbox" checked />
+          </label>
+          <label class="toggle-row">
+            <span>Thinking Fillers</span>
+            <input id="thinking-fillers-toggle" type="checkbox" checked />
           </label>
           <div class="settings-section-label">Active Setup</div>
           <div class="info-kv mono">

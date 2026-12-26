@@ -113,6 +113,7 @@ class Config:
     voice_length_scale: float = 1.0
     voice_lead_silence_ms: int = 300
     voice_max_pause_ms: int = 110
+    voice_thinking_fillers: bool = True
     en_voice_model: str = "en_US-lessac-medium.onnx"
     hi_voice_model: str = "hi_IN-priyamvada-medium.onnx"
     ui_theme: str = "midnight"
@@ -270,6 +271,8 @@ class Config:
             object.__setattr__(self, "voice_lead_silence_ms", int(voice["lead_silence_ms"]))
         if isinstance(voice.get("max_pause_ms"), int) and not isinstance(voice.get("max_pause_ms"), bool):
             object.__setattr__(self, "voice_max_pause_ms", int(voice["max_pause_ms"]))
+        if isinstance(voice.get("thinking_fillers"), bool):
+            object.__setattr__(self, "voice_thinking_fillers", voice["thinking_fillers"])
         if isinstance(stt.get("beam_size"), int) and not isinstance(stt.get("beam_size"), bool):
             object.__setattr__(self, "whisper_beam_size", int(stt["beam_size"]))
         if isinstance(stt.get("condition_on_previous_text"), bool):

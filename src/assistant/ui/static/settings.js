@@ -60,6 +60,7 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
   const entitiesModalClose = document.getElementById("entities-modal-close");
   const entitiesModalList = document.getElementById("entities-modal-list");
   const voiceSyncToggle = document.getElementById("voice-sync-toggle");
+  const thinkingFillersToggle = document.getElementById("thinking-fillers-toggle");
 
   const infoModel = document.getElementById("info-model");
   const infoVoice = document.getElementById("info-voice");
@@ -423,6 +424,9 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
       if (infoModel) infoModel.textContent = data.info?.model || "—";
       if (infoVoice) infoVoice.textContent = `${data.info?.voice_provider || "—"} (${data.info?.voice_model || "—"})`;
       if (infoPersona) infoPersona.textContent = data.info?.persona_name || "Aria";
+      if (thinkingFillersToggle && typeof data.voice?.thinking_fillers === "boolean") {
+        thinkingFillersToggle.checked = data.voice.thinking_fillers;
+      }
     } catch (_e) {}
   }
 
@@ -468,6 +472,15 @@ export function createSettingsController({ appShell, headers, applyTheme, onWorl
     if (voiceSyncToggle) voiceSyncToggle.addEventListener("change", () => {
       voiceSyncEnabled = Boolean(voiceSyncToggle.checked);
       try { localStorage.setItem("companion_voice_sync", String(voiceSyncEnabled)); } catch (_e) {}
+    });
+    if (thinkingFillersToggle) thinkingFillersToggle.addEventListener("change", async () => {
+      try {
+        await fetch("/api/settings", {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({ voice: { thinking_fillers: Boolean(thinkingFillersToggle.checked) } }),
+        });
+      } catch (_e) {}
     });
     if (appsModalClose) appsModalClose.addEventListener("click", closeAppsModal);
     if (appsModalBackdrop) appsModalBackdrop.addEventListener("click", (ev) => { if (ev.target === appsModalBackdrop) closeAppsModal(); });

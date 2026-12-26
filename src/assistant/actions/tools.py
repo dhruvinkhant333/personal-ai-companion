@@ -224,6 +224,15 @@ def register_default_tools(
         lid = _mem_id(a)
         return f"Deleted lesson #{lid}." if get_mem().delete_lesson(lid) else f"Lesson #{lid} not found."
 
+    def preview_delete_filler(a: dict[str, Any]) -> str:
+        fid = _mem_id(a)
+        row = get_mem().get_filler(fid)
+        return f"Soft-delete filler [#{fid}] ({row['lang']}/{row['mood']}): {row['text']}" if row is not None else f"Filler #{fid} not found."
+
+    def delete_filler(a: dict[str, Any]) -> str:
+        fid = _mem_id(a)
+        return f"Deleted filler #{fid}." if get_mem().delete_filler(fid) else f"Filler #{fid} not found."
+
     def _kb_target(a: dict[str, Any]) -> Path:
         raw = str(a.get("path") or "").strip()
         p = Path(raw).expanduser() if raw else config.knowledge_roots[0]
@@ -314,6 +323,7 @@ def register_default_tools(
     registry.register("save_memory", LEVEL_CONFIRM_WRITE, save, "Save a long-term memory entry.", preview=preview_save)
     registry.register("delete_memory", LEVEL_CONFIRM_WRITE, delete, "Delete a long-term memory entry by ID.", preview=preview_delete)
     registry.register("delete_lesson", LEVEL_CONFIRM_WRITE, delete_lesson, "Soft-delete a learned lesson (tombstone).", preview=preview_delete_lesson)
+    registry.register("delete_filler", LEVEL_CONFIRM_WRITE, delete_filler, "Soft-delete a thinking filler (tombstone).", preview=preview_delete_filler)
     registry.register("index_knowledge", LEVEL_CONFIRM_WRITE, index_kb, "Index approved folder into local FTS5 knowledge DB.", preview=preview_index)
     def summon_ent(a: dict[str, Any]) -> str:
         eng = get_life()
